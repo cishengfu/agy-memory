@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "agy-memory": {
+      "command": "node",
+      "args": [
+        "scripts/mcp-server.mjs"
+      ],
+      "tools": {
+        "memory_remember": {
+          "eager": true
+        },
+        "memory_recall": {
+          "eager": true
+        },
+        "memory_forget": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

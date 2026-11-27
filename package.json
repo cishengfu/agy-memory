@@ -1,0 +1,11 @@
+{
+  "name": "agy-memory",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Antigravity 跨工作区轻量长期记忆插件",
+  "scripts": {
+    "test": "node --test test/all.test.mjs",
+    "install:plugin": "node scripts/install.mjs"
+  }
+}

@@ -1,0 +1,55 @@
+# 随身哈基米 · AGY Memory
+
+一个零依赖、KV-Cache 友好的 **Google Antigravity** 跨工作区轻量长期记忆插件。  
+让 AI 在不同工作区、不同会话之间持续记住你们共同沉淀的项目背景、踩坑经验、关键拍板与协作偏好，同时严格分区防串台。
+
+## 核心特性
+
+1. **三份纯文本账本（默认位于 `~/.agy-memory/`，与插件代码物理隔离）**
+   - `preferences.md`：长期稳定的沟通与协作偏好；
+   - `projects.md`：跨工作区项目地图（每个工作区保留简洁一节，原地更新不膨胀）；
+   - `memories.jsonl`：跨区沉淀下来的决定、经验与踩坑（支持 `supersedes` 更正旧认识，支持软遗忘 `forgotten` 与恢复）；
+   - `sessions.jsonl`：由 `Stop` Hook 自动维护的最近 100 次跨区会话索引（原话证据按需直接读取 Antigravity 原生 `transcript.jsonl`，不重复抄日记）。
+2. **`SessionStart` 一次性极薄注入（严控 ≤ 3200 字符）**：新会话启动时只注入一次，不每轮往上下文里塞变动文本，保护上下文窗口与 KV-Cache 前缀缓存；每条跨区内容强标 `[本区]` / `[其他工作区]` 防串台红线。
+3. **`Stop` 毫秒级会话索引**：每轮结束同步更新元数据索引，零上下文占用。
+4. **3 个极简本地 Stdio MCP 工具**：
+   - `memory_remember`：写入 `memory` / `project` / `preference`（支持 `supersedes`）；
+   - `memory_recall`：按关键词、工作区或 `conversationId` 检索记忆并可拉取历史会话原话证据；
+   - `memory_forget`：标记「别再提」或恢复遗忘（多命中时返回候选列表防止误删）。
+5. **首次会话主动引导（仅一次）**：全新安装后的第一个会话中，会自动向助手注入一次简短引导，主动告知你 `~/.agy-memory/` 独立账本位置以及跨设备同步/备份建议（若你有更顺手的方案，直接对话即可按你的习惯定制）。
+
+## 环境要求
+
+- Node.js >= 20（零第三方依赖，纯 Node.js ESM）
+- Google Antigravity（Desktop / CLI / IDE）
+
+## 快速安装
+
+```bash
+git clone https://github.com/cishengfu/agy-memory.git
+cd agy-memory
+
+# 运行全量单元测试（纯临时目录隔离，不碰真实账本）
+node --test test/all.test.mjs
+
+# 安装到 ~/.gemini/config/plugins/agy-memory 并幂等初始化 ~/.agy-memory/
+node scripts/install.mjs
+```
+
+安装完成后可在 Antigravity 的 **Customizations / Plugins** 中看到 **`随身哈基米 · AGY Memory`**，新开会话即自动生效（若本地 MCP 未即时拉起，重启一次 Antigravity 即可）。
+
+## 隐私隔离与独立备份
+
+- 插件源码仓与个人记忆数据严格分离：所有个人记忆都保存在 `~/.agy-memory/`，升级或重装插件**绝不会覆盖**任何已有记忆文件。
+- **跨设备同步建议（默认参考，可按需自改）**：推荐将 `~/.agy-memory/` 初始化为一个私有 Git 仓库进行多机同步（可保留完整 diff 历史，避免普通网盘同步产生冲突副本）；大容量云盘（如 Google Drive）适合用于定时打包冷备份。如果有更适合自己的备份习惯，装好后直接跟你的助手说即可调整。
+
+## 卸载方式
+
+1. 删除全局插件目录 `~/.gemini/config/plugins/agy-memory/`（或直接在 Antigravity Customizations 界面禁用/卸载）。
+2. 如需彻底清除记忆数据，手动备份或删除 `~/.agy-memory/`。
+
+## V2 演进路线
+
+- [ ] `PreInvocation` 自动检测 `/compact` 后重注核心记忆索引；
+- [ ] 轻量 Sidecar 可视化记忆浏览与管理面板；
+- [ ] 多设备设备分片写入与外部定时冷备份脚本支持。
