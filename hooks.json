@@ -7,6 +7,13 @@
         "timeout": 10
       }
     ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node scripts/hook-pre-invocation.mjs",
+        "timeout": 10
+      }
+    ],
     "Stop": [
       {
         "type": "command",

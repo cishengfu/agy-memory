@@ -9,11 +9,12 @@ import {
   upsertProject,
 } from '../lib/store.mjs';
 import { recallMemories } from '../lib/recall.mjs';
+import { auditMemories } from '../lib/audit.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
 
 const SERVER_INFO = {
   name: 'agy-memory',
-  version: '0.1.0',
+  version: '0.2.0',
 };
 
 const TOOLS = [
@@ -120,6 +121,28 @@ const TOOLS = [
         undo: {
           type: 'boolean',
           description: '设为 true 可恢复此前已遗忘的条目。',
+        },
+      },
+    },
+  },
+  {
+    name: 'memory_audit',
+    description:
+      '对跨工作区记忆账本执行零 LLM 确定性体检（严格只读）：检查账本总量与坏行、开场注入预算与截断风险、长期未更新的项目地图、高相似重复记忆候选，以及超长或异常的 supersedes 链，生成「清醒梦」整理建议清单。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: {
+          type: 'string',
+          description: '可选工作区短名过滤（省略则体检全工作区账本）。',
+        },
+        staleDays: {
+          type: 'integer',
+          description: '项目地图超期未更新的天数阈值，默认 30。',
+        },
+        maxChainLength: {
+          type: 'integer',
+          description: 'supersedes 更正链深度告警阈值，默认 3。',
         },
       },
     },
@@ -241,6 +264,15 @@ function handleToolCall(name, args = {}) {
       return textResult(`已恢复记忆 ${res.record.id} [${res.record.workspace}]：${res.record.summary}`);
     }
     return textResult(`已将记忆标为「别再提」(${res.record.id})：${res.record.summary}`);
+  }
+
+  if (name === 'memory_audit') {
+    const report = auditMemories(dataDir, {
+      workspace: args.workspace,
+      staleDays: args.staleDays,
+      maxChainLength: args.maxChainLength,
+    });
+    return textResult(report.markdown);
   }
 
   return textResult(`未知工具：${name}`, true);

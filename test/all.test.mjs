@@ -11,16 +11,24 @@ import {
   ensureStore,
   forgetMemory,
   getActiveMemories,
+  parseProjects,
   readPreferences,
   readProjects,
   readSessions,
   readState,
+  updateConvGuard,
   upsertPreference,
   upsertProject,
   upsertSession,
 } from '../lib/store.mjs';
-import { buildSessionStartContext } from '../lib/inject.mjs';
+import {
+  buildCompactReinjectContext,
+  buildSessionStartContext,
+  formatProjectRoadmapLines,
+} from '../lib/inject.mjs';
 import { recallMemories } from '../lib/recall.mjs';
+import { evaluatePreInvocation, readTranscriptTailCompactMarker } from '../lib/compact.mjs';
+import { auditMemories } from '../lib/audit.mjs';
 import { installPlugin } from '../scripts/install.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -425,7 +433,7 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
     const list = await rpc(2, 'tools/list');
     assert.deepEqual(
       list.result.tools.map((t) => t.name),
-      ['memory_remember', 'memory_recall', 'memory_forget']
+      ['memory_remember', 'memory_recall', 'memory_forget', 'memory_audit']
     );
 
     const remPref = await rpc(3, 'tools/call', {
@@ -477,9 +485,16 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
     });
     assert.match(undoFgt.result.content[0].text, /已恢复记忆/);
 
+    const auditCall = await rpc(10, 'tools/call', {
+      name: 'memory_audit',
+      arguments: {},
+    });
+    assert.match(auditCall.result.content[0].text, /AGY-Memory 零 LLM 清醒梦体检/);
+    assert.match(auditCall.result.content[0].text, /账本总览/);
+
     child.stdin.end();
     await new Promise((resolve) => child.on('exit', resolve));
-    assert.equal(responses.length, 9);
+    assert.equal(responses.length, 10);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -495,10 +510,19 @@ test('install.mjs 端到端: 生成完整插件包且二次安装不覆盖用户
     assert.equal(fs.existsSync(path.join(res1.targetDir, 'rules', 'AGENTS.md')), true);
     assert.equal(fs.existsSync(path.join(res1.targetDir, 'hooks.json')), true);
     assert.equal(fs.existsSync(path.join(res1.targetDir, 'mcp_config.json')), true);
+    assert.equal(
+      fs.existsSync(path.join(res1.targetDir, 'scripts', 'hook-pre-invocation.mjs')),
+      true
+    );
 
     const mcpCfg = JSON.parse(fs.readFileSync(path.join(res1.targetDir, 'mcp_config.json'), 'utf8'));
     assert.equal(mcpCfg.mcpServers['agy-memory'].env.AGY_MEMORY_HOME, dataDir);
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_recall.eager, true);
+    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_audit.eager, true);
+
+    const hooksCfg = JSON.parse(fs.readFileSync(path.join(res1.targetDir, 'hooks.json'), 'utf8'));
+    assert.ok(Array.isArray(hooksCfg['agy-memory'].PreInvocation));
+    assert.match(hooksCfg['agy-memory'].PreInvocation[0].command, /hook-pre-invocation\.mjs/);
 
     // 写入用户数据后再次安装
     upsertPreference(dataDir, { summary: '保留我的个性化偏好' });
@@ -509,5 +533,308 @@ test('install.mjs 端到端: 生成完整插件包且二次安装不覆盖用户
     assert.equal(getActiveMemories(dataDir).length, 1);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('inject V2: 极薄路标投影让 6 个长细节项目零截断且当前工作区置顶，同时 recall 保留完整细节', () => {
+  const dir = makeTempDir('agy-roadmap-test-');
+  try {
+    ensureStore(dir);
+    const longDetail = '这是一个非常详尽的踩坑细节说明，包含架构路径、版本哈希和回滚方案。'.repeat(6);
+    for (let i = 1; i <= 6; i++) {
+      upsertProject(dir, {
+        workspace: `ws-${i}`,
+        workspacePath: `C:\\work\\ws-${i}`,
+        summary: `项目 ws-${i} 核心状态简报`,
+        detail: `${longDetail} 专属标记-${i}`,
+      });
+    }
+
+    const parsed = parseProjects(readProjects(dir));
+    assert.equal(parsed.length, 6);
+
+    const roadmap = formatProjectRoadmapLines(readProjects(dir), 'ws-3');
+    const roadmapLines = roadmap.split('\n');
+    assert.match(roadmapLines[0], /^-\s+\[本区:ws-3\]/);
+
+    const ctx = buildSessionStartContext(dir, {
+      conversationId: 'conv-roadmap',
+      workspacePaths: ['C:\\work\\ws-3'],
+    });
+    assert.doesNotMatch(ctx, /\.\.\.（已截断）/);
+    assert.doesNotMatch(ctx, /关键经验\/坑/);
+    for (let i = 1; i <= 6; i++) {
+      assert.match(ctx, new RegExp(`ws-${i}`));
+    }
+
+    const recalled = recallMemories(dir, { query: '专属标记-5', workspace: 'ws-5' });
+    assert.match(recalled, /专属标记-5/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('compact & PreInvocation: 常规轮次零注入，命中 /compact、步数回落与尾部压缩事件各重注一次且防重复', () => {
+  const dir = makeTempDir('agy-compact-test-');
+  const transcriptDir = makeTempDir('agy-compact-transcript-');
+  try {
+    ensureStore(dir);
+    upsertPreference(dir, { summary: '中文简洁回复' });
+    upsertProject(dir, { workspace: 'demo-app', summary: 'V2 开发中' });
+    addMemory(dir, { workspace: 'demo-app', summary: 'PreInvocation 平时不注入以保护 KV-Cache' });
+
+    const transcriptFile = path.join(transcriptDir, 'transcript.jsonl');
+    fs.writeFileSync(
+      transcriptFile,
+      JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>开始开发</USER_REQUEST>' }) + '\n',
+      'utf8'
+    );
+
+    const runHook = (payload) =>
+      spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'hook-pre-invocation.mjs')], {
+        input: typeof payload === 'string' ? payload : JSON.stringify(payload),
+        env: { ...process.env, AGY_MEMORY_HOME: dir },
+        encoding: 'utf8',
+      });
+
+    // 1. 首轮与常规轮次返回 {}
+    const r1 = runHook({
+      conversationId: 'conv-c1',
+      invocationNum: 1,
+      initialNumSteps: 10,
+      lastUserInput: '<USER_REQUEST>你好</USER_REQUEST>',
+      transcriptPath: transcriptFile,
+      workspacePaths: ['C:\\work\\demo-app'],
+    });
+    assert.equal(r1.status, 0);
+    assert.deepEqual(JSON.parse(r1.stdout), {});
+
+    const r2 = runHook({
+      conversationId: 'conv-c1',
+      invocationNum: 2,
+      initialNumSteps: 16,
+      lastUserInput: '<USER_REQUEST>继续写代码</USER_REQUEST>',
+      transcriptPath: transcriptFile,
+      workspacePaths: ['C:\\work\\demo-app'],
+    });
+    assert.deepEqual(JSON.parse(r2.stdout), {});
+
+    // 2. 显式 /compact 触发一次重注且 <= 1800 字符；同轮再次调用不再重复注入
+    const rCompact1 = runHook({
+      conversationId: 'conv-c1',
+      invocationNum: 3,
+      initialNumSteps: 18,
+      lastUserInput: '<USER_REQUEST>/compact 保留核心记忆</USER_REQUEST>',
+      transcriptPath: transcriptFile,
+      workspacePaths: ['C:\\work\\demo-app'],
+    });
+    const parsedCompact1 = JSON.parse(rCompact1.stdout);
+    const reinjectMsg = parsedCompact1.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+    assert.match(reinjectMsg, /AGY-Memory 压缩后记忆重注/);
+    assert.ok(reinjectMsg.length > 0 && reinjectMsg.length <= 1800);
+
+    const rCompactDup = runHook({
+      conversationId: 'conv-c1',
+      invocationNum: 4,
+      initialNumSteps: 19,
+      lastUserInput: '<USER_REQUEST>/compact 保留核心记忆</USER_REQUEST>',
+      transcriptPath: transcriptFile,
+      workspacePaths: ['C:\\work\\demo-app'],
+    });
+    assert.deepEqual(JSON.parse(rCompactDup.stdout), {});
+
+    // 新非 /compact 输入后复位标记，且步数骤降时再次触发一次重注
+    const rAfterNormal = runHook({
+      conversationId: 'conv-c1',
+      invocationNum: 5,
+      initialNumSteps: 22,
+      lastUserInput: '<USER_REQUEST>下一步是什么</USER_REQUEST>',
+      transcriptPath: transcriptFile,
+      workspacePaths: ['C:\\work\\demo-app'],
+    });
+    assert.deepEqual(JSON.parse(rAfterNormal.stdout), {});
+
+    const rDrop = runHook({
+      conversationId: 'conv-c1',
+      invocationNum: 6,
+      initialNumSteps: 4,
+      lastUserInput: '<USER_REQUEST>继续</USER_REQUEST>',
+      transcriptPath: transcriptFile,
+      workspacePaths: ['C:\\work\\demo-app'],
+    });
+    const parsedDrop = JSON.parse(rDrop.stdout);
+    assert.match(parsedDrop.injectSteps?.[0]?.systemMessage?.systemMessage || '', /压缩后记忆重注/);
+
+    // 3. transcript.jsonl 尾部出现压缩事件，仅触发一次
+    fs.appendFileSync(
+      transcriptFile,
+      JSON.stringify({
+        step_index: 99,
+        type: 'SYSTEM_MESSAGE',
+        content: 'The conversation has been compacted into a summary.',
+      }) + '\n',
+      'utf8'
+    );
+    assert.equal(readTranscriptTailCompactMarker(transcriptFile), 'step:99');
+
+    const rMarker1 = evaluatePreInvocation(dir, {
+      conversationId: 'conv-c1',
+      invocationNum: 7,
+      initialNumSteps: 8,
+      lastUserInput: '继续',
+      transcriptPath: transcriptFile,
+      workspacePaths: ['C:\\work\\demo-app'],
+    });
+    assert.equal(rMarker1.shouldReinject, true);
+    assert.equal(rMarker1.reason, 'transcript-marker');
+
+    const rMarker2 = evaluatePreInvocation(dir, {
+      conversationId: 'conv-c1',
+      invocationNum: 8,
+      initialNumSteps: 9,
+      lastUserInput: '再继续',
+      transcriptPath: transcriptFile,
+      workspacePaths: ['C:\\work\\demo-app'],
+    });
+    assert.equal(rMarker2.shouldReinject, false);
+
+    // 4. 非法 JSON stdin 优雅兜底 {}
+    const rBad = runHook('{bad-json');
+    assert.equal(rBad.status, 0);
+    assert.deepEqual(JSON.parse(rBad.stdout), {});
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(transcriptDir, { recursive: true, force: true });
+  }
+});
+
+test('audit: 零 LLM 确定性体检能检出坏行、陈旧项目、重复候选及异常 supersedes 链且严格只读', () => {
+  const dir = makeTempDir('agy-audit-test-');
+  try {
+    ensureStore(dir);
+
+    // 构造一个超期 45 天的项目与一个活跃项目
+    fs.writeFileSync(
+      path.join(dir, 'projects.md'),
+      [
+        '# 跨工作区项目地图',
+        '',
+        '## [old-proj]',
+        '- **现状**：历史项目已收尾',
+        '- **更新时间**：2026-10-01 10:00',
+        '',
+        '## [fresh-proj]',
+        '- **现状**：活跃推进中',
+        '- **更新时间**：2026-11-27 12:00',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    // 构造 3 层 supersedes 链 (m1 <- m2 <- m3)、分叉 (m1 <- m2b)、高相似重复对 (dup1/dup2) 以及悬空+坏行
+    const m1 = addMemory(dir, { workspace: 'fresh-proj', summary: '第一版配置方案' });
+    const m2 = addMemory(dir, {
+      workspace: 'fresh-proj',
+      summary: '第二版配置方案',
+      supersedes: m1.record.id,
+    });
+    const m3 = addMemory(dir, {
+      workspace: 'fresh-proj',
+      summary: '第三版配置方案',
+      supersedes: m2.record.id,
+    });
+    // 分叉：m2b 也替代 m1
+    addMemory(dir, {
+      workspace: 'fresh-proj',
+      summary: '另一条分支替代第一版',
+      supersedes: m1.record.id,
+    });
+    // 高相似重复
+    addMemory(dir, {
+      workspace: 'fresh-proj',
+      summary: 'Windows 打包路径不能包含空格否则命令失败',
+      tags: ['windows', 'pack'],
+    });
+    addMemory(dir, {
+      workspace: 'fresh-proj',
+      summary: 'Windows 打包路径不要包含空格否则命令容易失败',
+      tags: ['windows', 'pack'],
+    });
+
+    const memPath = path.join(dir, 'memories.jsonl');
+    fs.appendFileSync(
+      memPath,
+      JSON.stringify({
+        id: 'mem-20261128-dead01',
+        ts: '2026-11-28T00:00:00+08:00',
+        workspace: 'fresh-proj',
+        category: 'note',
+        summary: '指向不存在旧条目的悬空测试',
+        supersedes: 'mem-19990101-missing',
+        forgotten: false,
+      }) + '\n{broken-jsonl-line\n',
+      'utf8'
+    );
+
+    const beforeMemRaw = fs.readFileSync(memPath, 'utf8');
+    const beforeProjRaw = fs.readFileSync(path.join(dir, 'projects.md'), 'utf8');
+
+    const report = auditMemories(dir, {
+      staleDays: 30,
+      maxChainLength: 3,
+      now: '2026-11-28T01:00:00+08:00',
+    });
+
+    assert.equal(report.summary.badLines, 1);
+    assert.equal(report.summary.staleCount, 1);
+    assert.ok(report.summary.duplicateCount >= 1);
+    assert.equal(report.summary.danglingCount, 1);
+    assert.equal(report.summary.forkCount, 1);
+    assert.equal(report.summary.longChainCount, 1);
+
+    assert.match(report.markdown, /\[old-proj\]/);
+    assert.match(report.markdown, /悬空引用/);
+    assert.match(report.markdown, /分叉冲突/);
+    assert.match(report.markdown, new RegExp(m3.record.id));
+    assert.match(report.markdown, /损坏行告警/);
+
+    // 严格只读：所有文件字节未变
+    assert.equal(fs.readFileSync(memPath, 'utf8'), beforeMemRaw);
+    assert.equal(fs.readFileSync(path.join(dir, 'projects.md'), 'utf8'), beforeProjRaw);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('state.json V2: 兼容无 convGuard 的 V1 状态并在超过 50 个会话时自动裁剪', () => {
+  const dir = makeTempDir('agy-state-v2-');
+  try {
+    ensureStore(dir);
+    fs.writeFileSync(
+      path.join(dir, 'state.json'),
+      JSON.stringify({ schemaVersion: 1, onboardingShown: true }, null, 2),
+      'utf8'
+    );
+
+    const oldState = readState(dir);
+    assert.equal(oldState.onboardingShown, true);
+    assert.deepEqual(oldState.convGuard, {});
+
+    for (let i = 1; i <= 55; i++) {
+      const sec = String(i).padStart(2, '0');
+      updateConvGuard(dir, `conv-${i}`, {
+        lastStepCount: i,
+        lastSeenAt: `2026-11-28T01:00:${sec}+08:00`,
+      });
+    }
+
+    const nextState = readState(dir);
+    assert.equal(nextState.onboardingShown, true);
+    const keys = Object.keys(nextState.convGuard);
+    assert.equal(keys.length, 50);
+    assert.equal(Boolean(nextState.convGuard['conv-55']), true);
+    assert.equal(Boolean(nextState.convGuard['conv-1']), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

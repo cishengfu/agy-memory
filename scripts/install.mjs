@@ -81,7 +81,12 @@ export function installPlugin(opts = {}) {
   copyFileEnsure(path.join(REPO_ROOT, 'rules', 'AGENTS.md'), path.join(targetDir, 'rules', 'AGENTS.md'));
   copyDirRecursive(path.join(REPO_ROOT, 'lib'), path.join(targetDir, 'lib'));
 
-  for (const scriptName of ['hook-session-start.mjs', 'hook-stop.mjs', 'mcp-server.mjs']) {
+  for (const scriptName of [
+    'hook-session-start.mjs',
+    'hook-pre-invocation.mjs',
+    'hook-stop.mjs',
+    'mcp-server.mjs',
+  ]) {
     copyFileEnsure(
       path.join(REPO_ROOT, 'scripts', scriptName),
       path.join(targetDir, 'scripts', scriptName)
@@ -102,6 +107,7 @@ export function installPlugin(opts = {}) {
           memory_remember: { eager: true },
           memory_recall: { eager: true },
           memory_forget: { eager: true },
+          memory_audit: { eager: true },
         },
       },
     },
@@ -115,6 +121,13 @@ export function installPlugin(opts = {}) {
         {
           type: 'command',
           command: formatHookCommand(process.execPath, 'scripts/hook-session-start.mjs'),
+          timeout: 10,
+        },
+      ],
+      PreInvocation: [
+        {
+          type: 'command',
+          command: formatHookCommand(process.execPath, 'scripts/hook-pre-invocation.mjs'),
           timeout: 10,
         },
       ],
