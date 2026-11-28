@@ -5,12 +5,12 @@
 
 ## 核心特性
 
-1. **纯文本账本与跨区主题库（默认位于 `~/.agy-memory/`，与插件代码物理隔离，V2 全程向后兼容且带多进程并发目录锁）**
+1. **纯文本账本与跨区主题库（默认位于 `~/.agy-memory/`，与插件代码物理隔离，按设备分片 + 并发目录锁，100% 向后兼容老数据）**
    - `preferences.md`：长期稳定的沟通与协作偏好；
    - `projects.md`：跨工作区项目地图（每个工作区保留简洁一节，原地更新不膨胀）；
-   - `memories.jsonl`：跨区沉淀下来的决定、经验与踩坑（支持 `supersedes` 更正旧认识，支持软遗忘 `forgotten` 与恢复）；
+   - `memories/<deviceId>.jsonl`（并自动合并读取老版 `memories.jsonl`）：按本机设备分片追加记录跨区决定、经验与踩坑，遗忘/恢复同样写入追加式墓碑事件，多设备 Git 同步零冲突；
    - `topics/*.md`：跨工作区常青主题页（支持 `aliases`/`workspaces`/`pin` 元信息与 `[[双链]]` 互连）；
-   - `sessions.jsonl`：由 `Stop` Hook 自动维护的最近 100 次跨区会话索引（原话证据按需直接读取 Antigravity 原生 `transcript.jsonl`，不重复抄日记）。
+   - `sessions.jsonl` & `device.json` & `state.json`：均列入 `.gitignore`，仅本机保留，不参与多端同步。
 2. **`SessionStart` 极薄路标注入（严控 ≤ 3200 字符）**：新会话启动时只注入一次，项目地图自适应单行路标（当前工作区置顶、超预算时动态收缩摘要并提示余量），跨区主题页仅注无结论路标（最多 6 条），避免截断并保护 KV-Cache 前缀缓存；每条跨区内容强标 `[本区]` / `[其他工作区]` / `来源` 防串台红线。
 3. **`PreInvocation` 上下文压缩自动防失忆重注**：平时零注入，已实现 `/compact` 指令、步数回落与尾部压缩标记三路检测与防重复护栏（待真机 `/compact` 样本进一步校准，支持设置 `AGY_MEMORY_DEBUG=1` 记录 `~/.agy-memory/debug.log` 观测日志）。
 4. **`Stop` 毫秒级会话索引**：每轮结束同步更新元数据索引，零上下文占用。
@@ -43,10 +43,32 @@ node scripts/install.mjs
 
 安装完成后可在 Antigravity 的 **Customizations / Plugins** 中看到 **`随身哈基米 · AGY Memory`**，新开会话即自动生效（若本地 MCP 未即时拉起，重启一次 Antigravity 即可）。
 
-## 隐私隔离与独立备份
+## 隐私隔离、多设备同步与冷备份
 
 - 插件源码仓与个人记忆数据严格分离：所有个人记忆都保存在 `~/.agy-memory/`，升级或重装插件**绝不会覆盖**任何已有记忆文件。
-- **跨设备同步建议（默认参考，可按需自改）**：推荐将 `~/.agy-memory/` 初始化为一个私有 Git 仓库进行多机同步（可保留完整 diff 历史，避免普通网盘同步产生冲突副本）；大容量云盘（如 Google Drive）适合用于定时打包冷备份。如果有更适合自己的备份习惯，装好后直接跟你的助手说即可调整。
+- **多设备私有 Git 仓同步（`scripts/sync.mjs`）**：各设备只向自己的 `memories/<deviceId>.jsonl` 追加记忆与遗忘墓碑事件，本机专属的 `device.json` / `sessions.jsonl` / `state.json` 自动由 `.gitignore` 隔离：
+  ```bash
+  # 1. 初始化并绑定你的私有 Git 仓库
+  node scripts/sync.mjs init <你的私有仓库URL>
+
+  # 2. 日常双向同步（本地提交 -> pull --rebase -> push；遇冲突安全中止并提示）
+  node scripts/sync.mjs sync
+
+  # 3. 查看当前设备 ID、分片数与仓库状态
+  node scripts/sync.mjs status
+  ```
+- **定时冷备份与还原（`scripts/backup.mjs`，零依赖调用系统 `tar`）**：适合定期把 `~/.agy-memory/` 打包落到云盘本地同步目录或移动硬盘：
+  ```bash
+  # 执行一次冷备份并保留最近 14 份
+  node scripts/backup.mjs backup --dest "<你的云盘或硬盘备份目录>" --keep 14
+
+  # 查看已有备份 / 从归档演练还原到空目录
+  node scripts/backup.mjs list --dest "<你的云盘或硬盘备份目录>"
+  node scripts/backup.mjs restore "<备份文件.tar.gz>" --target "<空目录路径>"
+
+  # 打印 Windows 计划任务 / macOS & Linux cron 定时命令（按需自行注册）
+  node scripts/backup.mjs schedule-hint --dest "<你的云盘或硬盘备份目录>" --time 22:00
+  ```
 
 ## 卸载方式
 
@@ -58,4 +80,4 @@ node scripts/install.mjs
 - [x] **V2.0 防失忆与质量包**：开场单行路标投影、零 LLM 清醒梦体检工具 `memory_audit`、`PreInvocation` 压缩重注框架（已实现三路检测，待真机 `/compact` 样本校准，支持 `AGY_MEMORY_DEBUG=1`）；
 - [x] **V2.1 跨区多跳联想与加固包**：`topics/*.md` + `[[双链]]` 跨区主题页（`memory_topic`）、`memory_recall` 1 跳展开与中文无空格 2-gram 召回、多进程目录锁与防挂死 Hook IO、断链/孤儿/别名冲突体检；
 - [x] **V2.2a 可视化记忆面板（MCP App）**：`ui/dashboard.html` 原生单文件面板（`aux_pane` + `global` 双入口，支持分工作区/关键词筛选、主题 `[[双链]]` 跳转、一键遗忘/恢复与清醒梦体检视图）；
-- [ ] **V2.2b 多端分片同步包**：多设备分片写入、追加式墓碑遗忘与外部定时冷备份脚本支持。
+- [x] **V2.2b 多端分片同步与冷备份包**：按设备分片写入（`memories/<deviceId>.jsonl`）、追加式墓碑遗忘、`scripts/sync.mjs` 私有 Git 同步与 `scripts/backup.mjs` 定时冷备份/还原。

@@ -92,6 +92,8 @@ export function installPlugin(opts = {}) {
     'hook-pre-invocation.mjs',
     'hook-stop.mjs',
     'mcp-server.mjs',
+    'sync.mjs',
+    'backup.mjs',
   ]) {
     copyFileEnsure(
       path.join(REPO_ROOT, 'scripts', scriptName),

@@ -11,7 +11,10 @@ import {
   ensureStore,
   forgetMemory,
   getActiveMemories,
+  getDeviceId,
+  hasExistingUserData,
   parseProjects,
+  readAllMemoriesWithStats,
   readPreferences,
   readProjects,
   readSessions,
@@ -36,6 +39,8 @@ import { buildDashboardSnapshot } from '../lib/dashboard.mjs';
 import { clipBlockSafe, clipSafe, slugifyTopicName } from '../lib/text.mjs';
 import { extractWikiLinks, listTopics, readTopic, writeTopic } from '../lib/topics.mjs';
 import { installPlugin } from '../scripts/install.mjs';
+import { getSyncStatus, initSyncRepo, syncRepo } from '../scripts/sync.mjs';
+import { backupLedger, buildScheduleHint, listBackups, restoreLedger } from '../scripts/backup.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -559,6 +564,8 @@ test('install.mjs 端到端: 生成完整插件包且二次安装不覆盖用户
       fs.existsSync(path.join(res1.targetDir, 'scripts', 'hook-pre-invocation.mjs')),
       true
     );
+    assert.equal(fs.existsSync(path.join(res1.targetDir, 'scripts', 'sync.mjs')), true);
+    assert.equal(fs.existsSync(path.join(res1.targetDir, 'scripts', 'backup.mjs')), true);
 
     const mcpCfg = JSON.parse(fs.readFileSync(path.join(res1.targetDir, 'mcp_config.json'), 'utf8'));
     assert.equal(mcpCfg.mcpServers['agy-memory'].env.AGY_MEMORY_HOME, dataDir);
@@ -1415,5 +1422,230 @@ test('mcp-server MCP App 协议端到端: resources 与 memory_dashboard / memor
     await new Promise((resolve) => child.on('exit', resolve));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sharding & tombstone V2.2b: 设备分片双读、跨设备替代、追加式墓碑遗忘/恢复与零改写老账本', () => {
+  const dir = makeTempDir('agy-sharding-tombstone-');
+  const prevEnvDevice = process.env.AGY_MEMORY_DEVICE_ID;
+  try {
+    delete process.env.AGY_MEMORY_DEVICE_ID;
+    ensureStore(dir);
+    const autoDeviceId = getDeviceId(dir);
+    assert.match(autoDeviceId, /^d-[0-9a-f]{8}$/);
+    assert.equal(getDeviceId(dir), autoDeviceId);
+
+    // 写入老格式 memories.jsonl 模拟存量用户账本
+    const legacyRow = {
+      id: 'mem-20261120-legacy1',
+      ts: '2026-11-20T10:00:00+08:00',
+      workspace: 'legacy-app',
+      category: 'lesson',
+      summary: '老账本里的历史踩坑经验',
+      detail: '来自 V1 单文件',
+      tags: ['legacy'],
+      forgotten: false,
+    };
+    const legacyPath = path.join(dir, 'memories.jsonl');
+    fs.writeFileSync(legacyPath, JSON.stringify(legacyRow) + '\n', 'utf8');
+    const legacyBytesBefore = fs.readFileSync(legacyPath, 'utf8');
+
+    // 模拟设备 A 写入记忆
+    process.env.AGY_MEMORY_DEVICE_ID = 'd-pc-alpha';
+    const memA = addMemory(dir, {
+      workspace: 'demo',
+      summary: '设备 A 记下的配置规范',
+      tags: ['sync'],
+    });
+    assert.equal(memA.record.deviceId, 'd-pc-alpha');
+    const shardAPath = path.join(dir, 'memories', 'd-pc-alpha.jsonl');
+    assert.equal(fs.existsSync(shardAPath), true);
+    const shardABytesBefore = fs.readFileSync(shardAPath, 'utf8');
+
+    // 模拟设备 B 跨设备替代老账本条目 + 遗忘设备 A 的记忆（不得改动 legacyPath 与 shardAPath）
+    process.env.AGY_MEMORY_DEVICE_ID = 'd-laptop-beta';
+    const memB = addMemory(dir, {
+      workspace: 'legacy-app',
+      summary: '设备 B 更新了历史踩坑方案',
+      supersedes: legacyRow.id,
+    });
+    assert.equal(memB.record.deviceId, 'd-laptop-beta');
+
+    const forgotA = forgetMemory(dir, { id: memA.record.id, reason: '在设备 B 标记过时' });
+    assert.equal(forgotA.ok, true);
+    assert.equal(forgotA.record.forgotten, true);
+    assert.equal(forgotA.tombstone?.type, 'forget');
+
+    // 严格校验：老文件与设备 A 分片字节未变
+    assert.equal(fs.readFileSync(legacyPath, 'utf8'), legacyBytesBefore);
+    assert.equal(fs.readFileSync(shardAPath, 'utf8'), shardABytesBefore);
+
+    // 读取应合并老文件 + 两设备分片：legacy 被替代隐藏，memA 被墓碑遗忘，仅 memB 活跃
+    const activeAfterForget = getActiveMemories(dir);
+    assert.deepEqual(
+      activeAfterForget.map((m) => m.id),
+      [memB.record.id]
+    );
+
+    // 同一秒内再恢复，必须按顺序重放 unforget
+    const restoredA = forgetMemory(dir, { id: memA.record.id, undo: true });
+    assert.equal(restoredA.ok, true);
+    assert.equal(restoredA.record.forgotten, false);
+    const activeAfterRestore = getActiveMemories(dir);
+    assert.equal(activeAfterRestore.length, 2);
+
+    const stats = readAllMemoriesWithStats(dir);
+    assert.equal(stats.shardCount, 2);
+    assert.equal(stats.eventCount, 2);
+
+    // 仅存在分片时 hasExistingUserData 返回 true
+    const shardOnlyDir = makeTempDir('agy-shard-only-');
+    try {
+      ensureStore(shardOnlyDir);
+      addMemory(shardOnlyDir, { workspace: 'x', summary: '分片首条' });
+      assert.equal(hasExistingUserData(shardOnlyDir), true);
+    } finally {
+      fs.rmSync(shardOnlyDir, { recursive: true, force: true });
+    }
+  } finally {
+    if (prevEnvDevice === undefined) delete process.env.AGY_MEMORY_DEVICE_ID;
+    else process.env.AGY_MEMORY_DEVICE_ID = prevEnvDevice;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sync.mjs V2.2b 端到端: 本地 bare 仓模拟双机并发修改与跨设备遗忘，0 冲突双向同步', () => {
+  const root = makeTempDir('agy-sync-e2e-');
+  const bareDir = path.join(root, 'remote.git');
+  const pcDir = path.join(root, 'pc-ledger');
+  const laptopDir = path.join(root, 'laptop-ledger');
+  const prevEnvDevice = process.env.AGY_MEMORY_DEVICE_ID;
+  try {
+    const mkBare = spawnSync('git', ['init', '--bare', bareDir], { encoding: 'utf8' });
+    assert.equal(mkBare.status, 0);
+
+    // 1. PC 初始化并推送首版
+    process.env.AGY_MEMORY_DEVICE_ID = 'd-pc';
+    const initPc = initSyncRepo({ dataDir: pcDir, remoteUrl: bareDir, branch: 'main' });
+    assert.equal(initPc.ok, true);
+    const mPc1 = addMemory(pcDir, { workspace: 'proj-x', summary: 'PC 第一条初始化记忆' });
+    upsertSession(pcDir, { conversationId: 'conv-pc-1', workspace: 'proj-x', lastUserInput: 'PC 本地会话' });
+    const syncPc1 = syncRepo({ dataDir: pcDir, branch: 'main' });
+    assert.equal(syncPc1.ok, true);
+    assert.equal(syncPc1.pushed, true);
+
+    // 2. Laptop 克隆下来并在本机写入会话索引与专属 device.json
+    const cloneRes = spawnSync('git', ['clone', bareDir, laptopDir], { encoding: 'utf8' });
+    assert.equal(cloneRes.status, 0);
+    process.env.AGY_MEMORY_DEVICE_ID = 'd-laptop';
+    initSyncRepo({ dataDir: laptopDir, remoteUrl: bareDir, branch: 'main' });
+    upsertSession(laptopDir, {
+      conversationId: 'conv-laptop-1',
+      workspace: 'proj-x',
+      lastUserInput: 'Laptop 本地会话',
+    });
+
+    // 3. 离线双端各自写：PC 新增一条，Laptop 新增一条 + 遗忘 mPc1
+    process.env.AGY_MEMORY_DEVICE_ID = 'd-pc';
+    const mPc2 = addMemory(pcDir, { workspace: 'proj-x', summary: 'PC 离线新增记忆' });
+    const syncPc2 = syncRepo({ dataDir: pcDir, branch: 'main' });
+    assert.equal(syncPc2.ok, true);
+
+    process.env.AGY_MEMORY_DEVICE_ID = 'd-laptop';
+    const mLap1 = addMemory(laptopDir, { workspace: 'proj-x', summary: 'Laptop 离线新增记忆' });
+    forgetMemory(laptopDir, { id: mPc1.record.id, reason: 'Laptop 觉得过时' });
+    const syncLap = syncRepo({ dataDir: laptopDir, branch: 'main' });
+    assert.equal(syncLap.ok, true);
+    assert.equal(syncLap.conflict, false);
+
+    // 4. PC 拉回合并，两端活跃记忆完全一致（仅 mPc2 与 mLap1）
+    process.env.AGY_MEMORY_DEVICE_ID = 'd-pc';
+    const syncPc3 = syncRepo({ dataDir: pcDir, branch: 'main', push: false });
+    assert.equal(syncPc3.ok, true);
+
+    const pcActiveIds = getActiveMemories(pcDir).map((m) => m.id).sort();
+    const laptopActiveIds = getActiveMemories(laptopDir).map((m) => m.id).sort();
+    assert.deepEqual(pcActiveIds, [mLap1.record.id, mPc2.record.id].sort());
+    assert.deepEqual(laptopActiveIds, pcActiveIds);
+
+    // 验证 device.json 与 sessions.jsonl 未被 Git 跟踪
+    const tracked = spawnSync('git', ['-C', pcDir, 'ls-files'], { encoding: 'utf8' }).stdout;
+    assert.doesNotMatch(tracked, /device\.json/);
+    assert.doesNotMatch(tracked, /sessions\.jsonl/);
+    assert.match(tracked, /memories\/d-pc\.jsonl/);
+    assert.match(tracked, /memories\/d-laptop\.jsonl/);
+
+    const statusObj = getSyncStatus({ dataDir: pcDir });
+    assert.equal(statusObj.initialized, true);
+    assert.equal(statusObj.shardCount, 2);
+  } finally {
+    if (prevEnvDevice === undefined) delete process.env.AGY_MEMORY_DEVICE_ID;
+    else process.env.AGY_MEMORY_DEVICE_ID = prevEnvDevice;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('backup.mjs V2.2b 端到端: 中文目标目录冷备份、轮转保留、防误覆盖校验与还原演练', () => {
+  const root = makeTempDir('agy-backup-e2e-');
+  const dataDir = path.join(root, 'ledger');
+  const backupDest = path.join(root, '云盘冷备份目录');
+  const nonEmptyTarget = path.join(root, 'non-empty-target');
+  const restoreTarget = path.join(root, 'restore-drill');
+  try {
+    ensureStore(dataDir);
+    upsertPreference(dataDir, { summary: '备份测试偏好条目' });
+    const mem = addMemory(dataDir, { workspace: 'bak-ws', summary: '需要被冷备份保护的重要经验' });
+
+    const b1 = backupLedger({
+      dataDir,
+      dest: backupDest,
+      keep: 2,
+      now: new Date('2026-11-28T10:00:00+08:00'),
+    });
+    const b2 = backupLedger({
+      dataDir,
+      dest: backupDest,
+      keep: 2,
+      now: new Date('2026-11-28T10:00:01+08:00'),
+    });
+    const b3 = backupLedger({
+      dataDir,
+      dest: backupDest,
+      keep: 2,
+      now: new Date('2026-11-28T10:00:02+08:00'),
+    });
+
+    assert.equal(b3.ok, true);
+    assert.ok(b3.sizeBytes > 0);
+    assert.equal(b3.keptCount, 2);
+    assert.deepEqual(b3.rotatedRemoved, [b1.archiveName]);
+
+    const listed = listBackups({ dest: backupDest });
+    assert.equal(listed.length, 2);
+    assert.deepEqual(
+      listed.map((x) => x.name),
+      [b3.archiveName, b2.archiveName]
+    );
+
+    // 非空目录默认拒绝覆盖
+    fs.mkdirSync(nonEmptyTarget, { recursive: true });
+    fs.writeFileSync(path.join(nonEmptyTarget, 'keep.txt'), 'do-not-overwrite', 'utf8');
+    assert.throws(
+      () => restoreLedger({ archivePath: b3.archivePath, targetDir: nonEmptyTarget }),
+      /目标目录非空/
+    );
+
+    // 空目录完整还原并校验内容
+    const resRestore = restoreLedger({ archivePath: b3.archivePath, targetDir: restoreTarget });
+    assert.equal(resRestore.ok, true);
+    assert.match(readPreferences(restoreTarget), /备份测试偏好条目/);
+    assert.equal(getActiveMemories(restoreTarget)[0]?.id, mem.record.id);
+
+    const hint = buildScheduleHint({ dest: backupDest, dataDir, time: '22:30', keep: 7 });
+    assert.match(hint.windowsSchtasks, /schtasks \/Create/);
+    assert.match(hint.windowsSchtasks, /22:30/);
+    assert.match(hint.unixCron, /30 22 \* \* \*/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
