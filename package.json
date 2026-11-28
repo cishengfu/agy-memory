@@ -9,7 +9,8 @@
     "build:ui": "node scripts/build-ui.mjs",
     "install:plugin": "node scripts/install.mjs",
     "sync": "node scripts/sync.mjs",
-    "backup": "node scripts/backup.mjs"
+    "backup": "node scripts/backup.mjs",
+    "auto-backup": "node scripts/auto-backup.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4",

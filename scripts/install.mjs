@@ -94,6 +94,7 @@ export function installPlugin(opts = {}) {
     'mcp-server.mjs',
     'sync.mjs',
     'backup.mjs',
+    'auto-backup.mjs',
   ]) {
     copyFileEnsure(
       path.join(REPO_ROOT, 'scripts', scriptName),

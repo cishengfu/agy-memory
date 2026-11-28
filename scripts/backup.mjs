@@ -182,16 +182,16 @@ export function buildScheduleHint(opts = {}) {
   const dataDir = opts.dataDir ? path.resolve(opts.dataDir) : getDataDir();
   const time = /^\d{2}:\d{2}$/.test(String(opts.time || '')) ? String(opts.time) : '22:00';
   const keep = Number(opts.keep) >= 1 ? Math.floor(Number(opts.keep)) : 14;
-  const scriptPath = fileURLToPath(import.meta.url);
+  const scriptPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'auto-backup.mjs');
 
   const windowsSchtasks =
-    `schtasks /Create /TN "AGY-Memory-Backup" /SC DAILY /ST ${time} /F /TR ` +
-    `"\\"${process.execPath}\\" \\"${scriptPath}\\" backup --data-dir \\"${dataDir}\\" --dest \\"${destDir}\\" --keep ${keep}"`;
+    `schtasks /Create /TN "AGY-Memory-AutoBackup" /SC DAILY /ST ${time} /F /TR ` +
+    `"\\"${process.execPath}\\" \\"${scriptPath}\\" --data-dir \\"${dataDir}\\" --dest \\"${destDir}\\" --keep ${keep}"`;
 
   const [hh, mm] = time.split(':');
   const unixCron =
     `${Number(mm)} ${Number(hh)} * * * "${process.execPath}" "${scriptPath}" ` +
-    `backup --data-dir "${dataDir}" --dest "${destDir}" --keep ${keep}`;
+    `--data-dir "${dataDir}" --dest "${destDir}" --keep ${keep}`;
 
   return { windowsSchtasks, unixCron, destDir, dataDir, time, keep };
 }

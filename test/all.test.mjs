@@ -41,6 +41,7 @@ import { extractWikiLinks, listTopics, readTopic, writeTopic } from '../lib/topi
 import { installPlugin } from '../scripts/install.mjs';
 import { getSyncStatus, initSyncRepo, syncRepo } from '../scripts/sync.mjs';
 import { backupLedger, buildScheduleHint, listBackups, restoreLedger } from '../scripts/backup.mjs';
+import { runAutoBackup } from '../scripts/auto-backup.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -566,6 +567,7 @@ test('install.mjs 端到端: 生成完整插件包且二次安装不覆盖用户
     );
     assert.equal(fs.existsSync(path.join(res1.targetDir, 'scripts', 'sync.mjs')), true);
     assert.equal(fs.existsSync(path.join(res1.targetDir, 'scripts', 'backup.mjs')), true);
+    assert.equal(fs.existsSync(path.join(res1.targetDir, 'scripts', 'auto-backup.mjs')), true);
 
     const mcpCfg = JSON.parse(fs.readFileSync(path.join(res1.targetDir, 'mcp_config.json'), 'utf8'));
     assert.equal(mcpCfg.mcpServers['agy-memory'].env.AGY_MEMORY_HOME, dataDir);
@@ -1645,6 +1647,46 @@ test('backup.mjs V2.2b 端到端: 中文目标目录冷备份、轮转保留、�
     assert.match(hint.windowsSchtasks, /schtasks \/Create/);
     assert.match(hint.windowsSchtasks, /22:30/);
     assert.match(hint.unixCron, /30 22 \* \* \*/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('auto-backup.mjs: 串行执行 Git 同步与冷备份，sync 失败时仍保底完成冷备份并写 backup.log', () => {
+  const root = makeTempDir('agy-autobackup-test-');
+  const bareDir = path.join(root, 'remote.git');
+  const dataDir = path.join(root, 'ledger');
+  const destDir = path.join(root, 'backups');
+  try {
+    // 1. 未绑 Git 仓时也能完成冷备份并记入 backup.log
+    ensureStore(dataDir);
+    addMemory(dataDir, { workspace: 'ab', summary: '无 Git 仓时保底冷备份' });
+    const r1 = runAutoBackup({ dataDir, dest: destDir, keep: 5 });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.sync.skipped, true);
+    assert.equal(fs.existsSync(r1.backup.archivePath), true);
+    assert.equal(fs.existsSync(r1.logPath), true);
+
+    // 2. 绑上有效 bare 仓后，同步 + 备份双成功
+    assert.equal(spawnSync('git', ['init', '--bare', bareDir], { encoding: 'utf8' }).status, 0);
+    initSyncRepo({ dataDir, remoteUrl: bareDir, branch: 'main' });
+    addMemory(dataDir, { workspace: 'ab', summary: '带有效远端的自动同步备份' });
+    const r2 = runAutoBackup({ dataDir, dest: destDir, keep: 5 });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.sync.ok, true);
+    assert.equal(r2.sync.pushed, true);
+
+    // 3. 破坏远端路径使 sync 失败，仍应保底打出冷备份并记警告
+    fs.rmSync(bareDir, { recursive: true, force: true });
+    addMemory(dataDir, { workspace: 'ab', summary: '断网/远端失效场景保底冷备份' });
+    const r3 = runAutoBackup({ dataDir, dest: destDir, keep: 5 });
+    assert.equal(r3.ok, true);
+    assert.equal(r3.sync.ok, false);
+    assert.ok(r3.warnings.length >= 1);
+    assert.equal(fs.existsSync(r3.backup.archivePath), true);
+
+    const logLines = fs.readFileSync(r3.logPath, 'utf8').trim().split(/\r?\n/);
+    assert.equal(logLines.length, 3);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
