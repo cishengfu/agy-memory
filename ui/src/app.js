@@ -255,7 +255,7 @@ function mountShell() {
     <header class="header">
       <div class="brand">
         <div>
-          <h1 class="brand-title">随身哈基米 · 记忆面板</h1>
+          <h1 class="brand-title">哈基秘书 · 记忆面板</h1>
           <div id="ledger-path" class="brand-sub">正在加载本地记忆账本...</div>
         </div>
       </div>
@@ -821,7 +821,7 @@ function renderContent() {
     return;
   }
   if (state.loading && !state.snapshot) {
-    contentEl.innerHTML = '<div class="empty-box">正在读取随身哈基米记忆账本...</div>';
+    contentEl.innerHTML = '<div class="empty-box">正在读取哈基秘书记忆账本...</div>';
     return;
   }
 

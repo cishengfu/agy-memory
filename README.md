@@ -1,6 +1,15 @@
-# 随身哈基米 · AGY Memory
+<div align="center">
+  <img src="./assets/logo.png" width="140" alt="哈基秘书 · AGY Memory" />
+  <h1>哈基秘书 · AGY Memory</h1>
+  <p>一个零依赖、KV-Cache 友好的 <strong>Google Antigravity</strong> 跨工作区轻量长期记忆插件</p>
+  <p>
+    <img src="https://img.shields.io/badge/version-v0.5.0-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
+    <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
+    <img src="https://img.shields.io/badge/deps-zero%20runtime-purple?style=flat-square" alt="zero-deps" />
+  </p>
+</div>
 
-一个零依赖、KV-Cache 友好的 **Google Antigravity** 跨工作区轻量长期记忆插件。  
 让 AI 在不同工作区、不同会话之间持续记住你们共同沉淀的项目背景、踩坑经验、关键拍板与协作偏好，同时严格分区防串台。
 
 > 📖 延伸阅读：[详细原理、装与没装对照与大白话指南（docs/GUIDE.md）](./docs/GUIDE.md)
@@ -43,7 +52,7 @@ node --test test/all.test.mjs
 node scripts/install.mjs
 ```
 
-安装完成后可在 Antigravity 的 **Customizations / Plugins** 中看到 **`随身哈基米 · AGY Memory`**，新开会话即自动生效（若本地 MCP 未即时拉起，重启一次 Antigravity 即可）。
+安装完成后可在 Antigravity 的 **Customizations / Plugins** 中看到 **`哈基秘书 · AGY Memory`**，新开会话即自动生效（若本地 MCP 未即时拉起，重启一次 Antigravity 即可）。
 
 ## 隐私隔离、多设备同步与冷备份
 

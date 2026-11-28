@@ -226,9 +226,9 @@ const TOOLS = [
   },
   {
     name: 'memory_dashboard',
-    title: '随身哈基米 · 记忆面板',
+    title: '哈基秘书 · 记忆面板',
     description:
-      '打开随身哈基米可视化记忆管理面板（支持浏览/搜索跨工作区记忆流、项目地图、跨区主题双链、长期偏好、会话索引，并一键遗忘/恢复或运行清醒梦体检）。所有参数均可选。',
+      '打开哈基秘书可视化记忆管理面板（支持浏览/搜索跨工作区记忆流、项目地图、跨区主题双链、长期偏好、会话索引，并一键遗忘/恢复或运行清醒梦体检）。所有参数均可选。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -253,15 +253,15 @@ const TOOLS = [
       },
       'com.google.antigravity/ui': {
         entrypoints: [
-          { type: 'aux_pane', title: '随身哈基米 · 记忆面板' },
-          { type: 'global', title: '随身哈基米' },
+          { type: 'aux_pane', title: '哈基秘书 · 记忆面板' },
+          { type: 'global', title: '哈基秘书' },
         ],
       },
     },
   },
   {
     name: 'memory_ui_snapshot',
-    description: '（仅面板调用）获取随身哈基米可视化面板完整过滤快照。',
+    description: '（仅面板调用）获取哈基秘书可视化面板完整过滤快照。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -558,7 +558,7 @@ function handleToolCall(name, args = {}) {
       ...(snapBytes <= 200 * 1024 ? { initialSnapshot: snap } : {}),
     };
     return appResult(
-      `已打开随身哈基米记忆面板（项目 ${s.projectCount} 个｜有效记忆 ${s.activeMemoryCount} 条｜主题页 ${s.topicCount} 篇｜最近会话 ${s.sessionCount} 条）`,
+      `已打开哈基秘书记忆面板（项目 ${s.projectCount} 个｜有效记忆 ${s.activeMemoryCount} 条｜主题页 ${s.topicCount} 篇｜最近会话 ${s.sessionCount} 条）`,
       structured
     );
   }
@@ -662,8 +662,8 @@ function handleMessage(msg) {
         resources: [
           {
             uri: DASHBOARD_URI,
-            name: '随身哈基米 · 记忆面板',
-            description: '随身哈基米跨工作区记忆可视化管理面板',
+            name: '哈基秘书 · 记忆面板',
+            description: '哈基秘书跨工作区记忆可视化管理面板',
             mimeType: DASHBOARD_MIME,
             _meta: {
               ui: {

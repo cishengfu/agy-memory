@@ -1018,7 +1018,7 @@ test('inject V2.1: 12 个 95 字工作区自适应全部保留，24 个超预算
   try {
     ensureStore(dir);
     const longSummary =
-      '随身哈基米已升级至版本阶段包含开场单行路标投影与并发目录锁以及跨区主题双链检索支持和体检工具还有防失忆重注功能。'.repeat(2).slice(0, 90);
+      '哈基秘书已升级至版本阶段包含开场单行路标投影与并发目录锁以及跨区主题双链检索支持和体检工具还有防失忆重注功能。'.repeat(2).slice(0, 90);
     for (let i = 1; i <= 12; i++) {
       upsertProject(dir, {
         workspace: `工作区项目-${i}`,
