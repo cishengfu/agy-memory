@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import {
   addMemory,
   ensureStore,
@@ -11,17 +13,38 @@ import {
 } from '../lib/store.mjs';
 import { recallMemories } from '../lib/recall.mjs';
 import { auditMemories } from '../lib/audit.mjs';
+import { buildDashboardSnapshot } from '../lib/dashboard.mjs';
 import { listTopics, readTopic, writeTopic } from '../lib/topics.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
+
+const DASHBOARD_URI = 'ui://agy-memory/dashboard.html';
+const DASHBOARD_MIME = 'text/html;profile=mcp-app';
+const DEFAULT_DASHBOARD_HTML_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../ui/dashboard.html'
+);
 
 const PKG_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-    return pkg.version || '0.3.0';
+    return pkg.version || '0.4.0';
   } catch {
-    return '0.3.0';
+    return '0.4.0';
   }
 })();
+
+/**
+ * 读取单文件自包含可视化面板 HTML（优先读取环境变量 AGY_MEMORY_APP_HTML 方便热调试）。
+ * @returns {string}
+ */
+function readDashboardHtml() {
+  const overridePath = process.env.AGY_MEMORY_APP_HTML?.trim();
+  const targetPath = overridePath ? path.resolve(overridePath) : DEFAULT_DASHBOARD_HTML_PATH;
+  if (!fs.existsSync(targetPath)) {
+    throw new Error(`未找到可视化面板 HTML 文件：${targetPath}（请先运行 npm run build:ui）`);
+  }
+  return fs.readFileSync(targetPath, 'utf8');
+}
 
 const SERVER_INFO = {
   name: 'agy-memory',
@@ -201,6 +224,111 @@ const TOOLS = [
       required: ['action'],
     },
   },
+  {
+    name: 'memory_dashboard',
+    title: '随身哈基米 · 记忆面板',
+    description:
+      '打开随身哈基米可视化记忆管理面板（支持浏览/搜索跨工作区记忆流、项目地图、跨区主题双链、长期偏好、会话索引，并一键遗忘/恢复或运行清醒梦体检）。所有参数均可选。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tab: {
+          type: 'string',
+          enum: ['memories', 'projects', 'topics', 'sessions', 'audit'],
+          description: '可选初始标签页：memories / projects / topics / sessions / audit。',
+        },
+        workspace: {
+          type: 'string',
+          description: '可选初始过滤的工作区短名。',
+        },
+        query: {
+          type: 'string',
+          description: '可选初始搜索关键词。',
+        },
+      },
+    },
+    _meta: {
+      ui: {
+        resourceUri: DASHBOARD_URI,
+      },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: '随身哈基米 · 记忆面板' },
+          { type: 'global', title: '随身哈基米' },
+        ],
+      },
+    },
+  },
+  {
+    name: 'memory_ui_snapshot',
+    description: '（仅面板调用）获取随身哈基米可视化面板完整过滤快照。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+        query: { type: 'string' },
+        category: { type: 'string' },
+        includeForgotten: { type: 'boolean' },
+        includeSuperseded: { type: 'boolean' },
+      },
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'memory_ui_forget',
+    description: '（仅面板调用）按 ID 将记忆标为别再提或恢复遗忘。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        reason: { type: 'string' },
+        undo: { type: 'boolean' },
+      },
+      required: ['id'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'memory_ui_audit',
+    description: '（仅面板调用）运行零 LLM 清醒梦体检并返回结构化报告。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string' },
+        staleDays: { type: 'integer' },
+        maxChainLength: { type: 'integer' },
+      },
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'memory_ui_topic_detail',
+    description: '（仅面板调用）读取指定跨区主题页结构化详情、正反向双链与关联记忆。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+      },
+      required: ['name'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
 ];
 
 /**
@@ -221,6 +349,15 @@ function sendError(id, code, message) {
 
 function textResult(text, isError = false) {
   const out = { content: [{ type: 'text', text: String(text) }] };
+  if (isError) out.isError = true;
+  return out;
+}
+
+function appResult(text, structuredContent, isError = false) {
+  const out = {
+    content: [{ type: 'text', text: String(text) }],
+    structuredContent,
+  };
   if (isError) out.isError = true;
   return out;
 }
@@ -402,6 +539,84 @@ function handleToolCall(name, args = {}) {
     return textResult(`不支持的 action：${action}`, true);
   }
 
+  if (name === 'memory_dashboard') {
+    const snap = buildDashboardSnapshot(dataDir, {
+      workspace: args.workspace,
+      query: args.query,
+    });
+    const validTabs = new Set(['memories', 'projects', 'topics', 'sessions', 'audit']);
+    const initialTab = validTabs.has(args.tab) ? args.tab : 'memories';
+    const initialWorkspace = typeof args.workspace === 'string' ? args.workspace.trim() : '';
+    const initialQuery = typeof args.query === 'string' ? args.query.trim() : '';
+    const s = snap.stats;
+    const snapBytes = Buffer.byteLength(JSON.stringify(snap), 'utf8');
+    const structured = {
+      initialTab,
+      initialWorkspace,
+      initialQuery,
+      stats: s,
+      ...(snapBytes <= 200 * 1024 ? { initialSnapshot: snap } : {}),
+    };
+    return appResult(
+      `已打开随身哈基米记忆面板（项目 ${s.projectCount} 个｜有效记忆 ${s.activeMemoryCount} 条｜主题页 ${s.topicCount} 篇｜最近会话 ${s.sessionCount} 条）`,
+      structured
+    );
+  }
+
+  if (name === 'memory_ui_snapshot') {
+    const snap = buildDashboardSnapshot(dataDir, {
+      workspace: args.workspace,
+      query: args.query,
+      category: args.category,
+      includeForgotten: Boolean(args.includeForgotten),
+      includeSuperseded: Boolean(args.includeSuperseded),
+    });
+    return appResult(JSON.stringify(snap), snap);
+  }
+
+  if (name === 'memory_ui_forget') {
+    const res = forgetMemory(dataDir, {
+      id: args.id,
+      reason: args.reason,
+      undo: Boolean(args.undo),
+    });
+    return appResult(JSON.stringify(res), res);
+  }
+
+  if (name === 'memory_ui_audit') {
+    const report = auditMemories(dataDir, {
+      workspace: args.workspace,
+      staleDays: args.staleDays,
+      maxChainLength: args.maxChainLength,
+    });
+    return appResult(JSON.stringify(report), report);
+  }
+
+  if (name === 'memory_ui_topic_detail') {
+    const res = readTopic(dataDir, args.name);
+    const payload = {
+      found: Boolean(res.found),
+      ...(res.slug ? { slug: res.slug } : {}),
+      ...(res.reason ? { reason: res.reason } : {}),
+      topic: res.topic
+        ? {
+            slug: res.topic.slug,
+            title: res.topic.title,
+            aliases: res.topic.aliases,
+            workspaces: res.topic.workspaces,
+            pin: res.topic.pin,
+            updated: res.topic.updated,
+            body: res.topic.body,
+            parseError: res.topic.parseError,
+          }
+        : null,
+      resolvedOutLinks: res.resolvedOutLinks || [],
+      inLinks: res.inLinks || [],
+      relatedMemories: res.relatedMemories || [],
+    };
+    return appResult(JSON.stringify(payload), payload);
+  }
+
   return textResult(`未知工具：${name}`, true);
 }
 
@@ -422,7 +637,7 @@ function handleMessage(msg) {
     if (method === 'initialize') {
       return sendResult(id, {
         protocolVersion: params?.protocolVersion || '2024-11-05',
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, resources: {} },
         serverInfo: SERVER_INFO,
       });
     }
@@ -440,6 +655,45 @@ function handleMessage(msg) {
       const toolArgs = params?.arguments || {};
       const result = handleToolCall(toolName, toolArgs);
       return sendResult(id, result);
+    }
+
+    if (method === 'resources/list') {
+      return sendResult(id, {
+        resources: [
+          {
+            uri: DASHBOARD_URI,
+            name: '随身哈基米 · 记忆面板',
+            description: '随身哈基米跨工作区记忆可视化管理面板',
+            mimeType: DASHBOARD_MIME,
+            _meta: {
+              ui: {
+                prefersBorder: false,
+              },
+            },
+          },
+        ],
+      });
+    }
+
+    if (method === 'resources/read') {
+      const uri = params?.uri;
+      if (uri !== DASHBOARD_URI) {
+        return sendError(id, -32602, `未知资源 URI：${uri || ''}`);
+      }
+      return sendResult(id, {
+        contents: [
+          {
+            uri: DASHBOARD_URI,
+            mimeType: DASHBOARD_MIME,
+            text: readDashboardHtml(),
+            _meta: {
+              ui: {
+                prefersBorder: false,
+              },
+            },
+          },
+        ],
+      });
     }
 
     return sendError(id, -32601, `Method not found: ${method}`);

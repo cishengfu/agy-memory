@@ -20,6 +20,9 @@
         },
         "memory_topic": {
           "eager": true
+        },
+        "memory_dashboard": {
+          "eager": true
         }
       }
     }

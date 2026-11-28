@@ -80,6 +80,12 @@ export function installPlugin(opts = {}) {
   copyFileEnsure(path.join(REPO_ROOT, 'README.md'), path.join(targetDir, 'README.md'));
   copyFileEnsure(path.join(REPO_ROOT, 'rules', 'AGENTS.md'), path.join(targetDir, 'rules', 'AGENTS.md'));
   copyDirRecursive(path.join(REPO_ROOT, 'lib'), path.join(targetDir, 'lib'));
+  if (fs.existsSync(path.join(REPO_ROOT, 'ui', 'dashboard.html'))) {
+    copyFileEnsure(
+      path.join(REPO_ROOT, 'ui', 'dashboard.html'),
+      path.join(targetDir, 'ui', 'dashboard.html')
+    );
+  }
 
   for (const scriptName of [
     'hook-session-start.mjs',
@@ -109,6 +115,7 @@ export function installPlugin(opts = {}) {
           memory_forget: { eager: true },
           memory_audit: { eager: true },
           memory_topic: { eager: true },
+          memory_dashboard: { eager: true },
         },
       },
     },

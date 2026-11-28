@@ -32,6 +32,7 @@ import {
 import { recallMemories } from '../lib/recall.mjs';
 import { evaluatePreInvocation, readTranscriptTailCompactMarker } from '../lib/compact.mjs';
 import { auditMemories } from '../lib/audit.mjs';
+import { buildDashboardSnapshot } from '../lib/dashboard.mjs';
 import { clipBlockSafe, clipSafe, slugifyTopicName } from '../lib/text.mjs';
 import { extractWikiLinks, listTopics, readTopic, writeTopic } from '../lib/topics.mjs';
 import { installPlugin } from '../scripts/install.mjs';
@@ -440,7 +441,18 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
     const list = await rpc(2, 'tools/list');
     assert.deepEqual(
       list.result.tools.map((t) => t.name),
-      ['memory_remember', 'memory_recall', 'memory_forget', 'memory_audit', 'memory_topic']
+      [
+        'memory_remember',
+        'memory_recall',
+        'memory_forget',
+        'memory_audit',
+        'memory_topic',
+        'memory_dashboard',
+        'memory_ui_snapshot',
+        'memory_ui_forget',
+        'memory_ui_audit',
+        'memory_ui_topic_detail',
+      ]
     );
 
     const remPref = await rpc(3, 'tools/call', {
@@ -553,6 +565,8 @@ test('install.mjs 端到端: 生成完整插件包且二次安装不覆盖用户
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_recall.eager, true);
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_audit.eager, true);
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_topic.eager, true);
+    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_dashboard.eager, true);
+    assert.equal(fs.existsSync(path.join(res1.targetDir, 'ui', 'dashboard.html')), true);
 
     const hooksCfg = JSON.parse(fs.readFileSync(path.join(res1.targetDir, 'hooks.json'), 'utf8'));
     assert.ok(Array.isArray(hooksCfg['agy-memory'].PreInvocation));
@@ -1185,6 +1199,220 @@ test('inject V2.1: 开场主题路标严守无结论红线且无主题时零占�
     assert.match(ctx, /跨区主题路标/);
     assert.match(ctx, /\[\[开源合规清单\]\]/);
     assert.doesNotMatch(ctx, /不要上传原版APK密钥ABCDEF/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('dashboard V2.2a: 统计、中文无空格筛选、工作区过滤、替代/遗忘开关与主题双链解析', () => {
+  const dir = makeTempDir('agy-dashboard-snap-');
+  try {
+    ensureStore(dir);
+    upsertPreference(dir, { summary: '回复尽量简明', detail: '用中文' });
+    upsertProject(dir, {
+      workspace: 'alpha',
+      workspacePath: 'C:\\work\\alpha',
+      summary: '核心引擎重构完成',
+    });
+    upsertProject(dir, {
+      workspace: 'beta',
+      summary: '待启动项目',
+    });
+
+    const mOld = addMemory(dir, {
+      workspace: 'alpha',
+      category: 'decision',
+      summary: '旧的构建脚本方案',
+    });
+    const mNew = addMemory(dir, {
+      workspace: 'alpha',
+      category: 'decision',
+      summary: 'Windows 打包路径不能包含空格',
+      tags: ['windows', '打包'],
+      supersedes: mOld.record.id,
+    });
+    const mForgot = addMemory(dir, {
+      workspace: 'beta',
+      category: 'note',
+      summary: '已作废的临时备忘',
+    });
+    forgetMemory(dir, { id: mForgot.record.id, reason: '过时' });
+
+    writeTopic(dir, {
+      name: '主题一',
+      workspaces: ['alpha'],
+      pin: true,
+      content: '引用 [[主题二]] 与 [[未建页]]（来源:[alpha]）。',
+    });
+    writeTopic(dir, {
+      name: '主题二',
+      workspaces: ['beta'],
+      content: '被主题一引用（来源:[beta]）。',
+    });
+
+    const baseSnap = buildDashboardSnapshot(dir);
+    assert.equal(baseSnap.stats.activeMemoryCount, 1);
+    assert.equal(baseSnap.stats.supersededCount, 1);
+    assert.equal(baseSnap.stats.forgottenCount, 1);
+    assert.equal(baseSnap.stats.projectCount, 2);
+    assert.equal(baseSnap.stats.topicCount, 2);
+    assert.equal(baseSnap.stats.preferenceCount, 1);
+    assert.equal(baseSnap.memories.length, 1);
+    assert.equal(baseSnap.memories[0].id, mNew.record.id);
+    assert.deepEqual(baseSnap.workspaces, ['alpha', 'beta']);
+
+    const t1 = baseSnap.topics.find((t) => t.title === '主题一');
+    const t2 = baseSnap.topics.find((t) => t.title === '主题二');
+    assert.ok(t1 && t2);
+    assert.equal(t1.outLinks.find((l) => l.title === '主题二')?.exists, true);
+    assert.equal(t1.outLinks.find((l) => l.raw === '未建页')?.exists, false);
+    assert.equal(t2.inLinks[0]?.title, '主题一');
+
+    // 中文无空格筛选
+    const cjkSnap = buildDashboardSnapshot(dir, { query: '打包空格' });
+    assert.equal(cjkSnap.memories.length, 1);
+    assert.equal(cjkSnap.memories[0].id, mNew.record.id);
+
+    // 工作区过滤 + 含已替代/含已遗忘
+    const fullAlpha = buildDashboardSnapshot(dir, {
+      workspace: 'alpha',
+      includeSuperseded: true,
+    });
+    assert.equal(fullAlpha.memories.length, 2);
+    const oldItem = fullAlpha.memories.find((m) => m.id === mOld.record.id);
+    assert.equal(oldItem?.supersededBy, mNew.record.id);
+
+    const withForgotten = buildDashboardSnapshot(dir, {
+      workspace: 'beta',
+      includeForgotten: true,
+    });
+    assert.equal(withForgotten.memories.length, 1);
+    assert.equal(withForgotten.memories[0].forgotten, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('mcp-server MCP App 协议端到端: resources 与 memory_dashboard / memory_ui_* 全流程', async () => {
+  const dir = makeTempDir('agy-mcp-app-e2e-');
+  try {
+    ensureStore(dir);
+    const mem = addMemory(dir, { workspace: 'demo', summary: 'MCP App 测试记忆条目' });
+    writeTopic(dir, {
+      name: '打包规范',
+      workspaces: ['demo'],
+      content: '单文件打包验证（来源:[demo]）。',
+    });
+
+    const child = spawn(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, AGY_MEMORY_HOME: dir },
+    });
+
+    let buffer = '';
+    const waiters = new Map();
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      buffer += chunk;
+      let idx;
+      while ((idx = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        const w = waiters.get(msg.id);
+        if (w) {
+          waiters.delete(msg.id);
+          w(msg);
+        }
+      }
+    });
+
+    const rpc = (id, method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`RPC ${method} 超时`)), 4000);
+        waiters.set(id, (msg) => {
+          clearTimeout(timer);
+          resolve(msg);
+        });
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      });
+
+    const init = await rpc(1, 'initialize', { protocolVersion: '2024-11-05' });
+    assert.ok(init.result.capabilities.resources);
+
+    const resList = await rpc(2, 'resources/list');
+    assert.equal(resList.result.resources[0].uri, 'ui://agy-memory/dashboard.html');
+    assert.equal(resList.result.resources[0].mimeType, 'text/html;profile=mcp-app');
+
+    const resRead = await rpc(3, 'resources/read', { uri: 'ui://agy-memory/dashboard.html' });
+    const htmlContent = resRead.result.contents[0];
+    assert.equal(htmlContent.mimeType, 'text/html;profile=mcp-app');
+    assert.ok(htmlContent.text.length > 1000);
+    assert.doesNotMatch(htmlContent.text, /<(?:script|link)[^>]+https?:\/\//i);
+
+    const toolsRes = await rpc(4, 'tools/list');
+    const dashTool = toolsRes.result.tools.find((t) => t.name === 'memory_dashboard');
+    assert.equal(dashTool._meta.ui.resourceUri, 'ui://agy-memory/dashboard.html');
+    assert.deepEqual(
+      dashTool._meta['com.google.antigravity/ui'].entrypoints.map((e) => e.type),
+      ['aux_pane', 'global']
+    );
+    for (const uiToolName of [
+      'memory_ui_snapshot',
+      'memory_ui_forget',
+      'memory_ui_audit',
+      'memory_ui_topic_detail',
+    ]) {
+      const toolDef = toolsRes.result.tools.find((t) => t.name === uiToolName);
+      assert.deepEqual(toolDef?._meta?.ui?.visibility, ['app']);
+    }
+
+    const dashCall = await rpc(5, 'tools/call', {
+      name: 'memory_dashboard',
+      arguments: { tab: 'topics', workspace: 'demo' },
+    });
+    assert.equal(dashCall.result.structuredContent.initialTab, 'topics');
+    assert.equal(dashCall.result.structuredContent.initialWorkspace, 'demo');
+    assert.ok(dashCall.result.structuredContent.initialSnapshot);
+    assert.equal(dashCall.result.structuredContent.initialSnapshot.memories.length, 1);
+
+    const snapCall = await rpc(6, 'tools/call', {
+      name: 'memory_ui_snapshot',
+      arguments: { workspace: 'demo' },
+    });
+    assert.equal(snapCall.result.structuredContent.memories.length, 1);
+
+    const fgtCall = await rpc(7, 'tools/call', {
+      name: 'memory_ui_forget',
+      arguments: { id: mem.record.id, reason: '面板测试' },
+    });
+    assert.equal(fgtCall.result.structuredContent.ok, true);
+    assert.equal(fgtCall.result.structuredContent.record.forgotten, true);
+
+    const undoCall = await rpc(8, 'tools/call', {
+      name: 'memory_ui_forget',
+      arguments: { id: mem.record.id, undo: true },
+    });
+    assert.equal(undoCall.result.structuredContent.ok, true);
+    assert.equal(undoCall.result.structuredContent.record.forgotten, false);
+
+    const auditCall = await rpc(9, 'tools/call', {
+      name: 'memory_ui_audit',
+      arguments: {},
+    });
+    assert.ok(auditCall.result.structuredContent.summary);
+    assert.ok(auditCall.result.structuredContent.details);
+
+    const topicCall = await rpc(10, 'tools/call', {
+      name: 'memory_ui_topic_detail',
+      arguments: { name: '打包规范' },
+    });
+    assert.equal(topicCall.result.structuredContent.found, true);
+    assert.equal(topicCall.result.structuredContent.topic.title, '打包规范');
+
+    child.stdin.end();
+    await new Promise((resolve) => child.on('exit', resolve));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

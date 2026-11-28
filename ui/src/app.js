@@ -1,0 +1,934 @@
+import {
+  App,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from '@modelcontextprotocol/ext-apps';
+
+const TABS = [
+  { id: 'memories', label: '记忆流' },
+  { id: 'projects', label: '项目地图' },
+  { id: 'topics', label: '跨区主题' },
+  { id: 'sessions', label: '偏好与会话' },
+  { id: 'audit', label: '清醒梦体检' },
+];
+
+const CATEGORY_LABELS = {
+  decision: '拍板',
+  lesson: '经验/坑',
+  architecture: '架构',
+  workflow: '流程',
+  note: '笔记',
+};
+
+const state = {
+  activeTab: 'memories',
+  workspace: '',
+  query: '',
+  category: '',
+  includeForgotten: false,
+  includeSuperseded: false,
+  snapshot: null,
+  selectedTopicSlug: '',
+  topicDetail: null,
+  auditReport: null,
+  loading: true,
+  auditLoading: false,
+  error: '',
+  canSendMessage: false,
+  toast: '',
+  toastTimer: null,
+  shellMounted: false,
+  searchTimer: null,
+  busyIds: new Set(),
+  hydratedFromToolResult: false,
+  loadSeq: 0,
+  fallbackTimer: null,
+};
+
+const app = new App({ name: 'agy-memory-dashboard', version: '0.4.0' }, {});
+
+function escapeHtml(raw) {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatShortTime(raw) {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)) {
+    return `${s.slice(0, 10)} ${s.slice(11, 16)}`;
+  }
+  return s.slice(0, 16);
+}
+
+function extractPayload(res) {
+  if (!res) return null;
+  if (res.structuredContent && typeof res.structuredContent === 'object') {
+    return res.structuredContent;
+  }
+  const text = res.content?.[0]?.text;
+  if (typeof text === 'string' && text.trim().startsWith('{')) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function showToast(msg) {
+  state.toast = msg;
+  if (state.toastTimer) clearTimeout(state.toastTimer);
+  renderToast();
+  state.toastTimer = setTimeout(() => {
+    state.toast = '';
+    renderToast();
+  }, 2400);
+}
+
+function renderToast() {
+  const el = document.getElementById('toast-box');
+  if (!el) return;
+  if (!state.toast) {
+    el.className = 'toast hidden';
+    el.textContent = '';
+  } else {
+    el.className = 'toast';
+    el.textContent = state.toast;
+  }
+}
+
+function applyHostCtx(ctx) {
+  if (!ctx) return;
+  if (ctx.theme) applyDocumentTheme(ctx.theme);
+  if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+}
+
+async function callAppTool(name, args = {}) {
+  const res = await app.callServerTool({ name, arguments: args });
+  if (res?.isError) {
+    const errText = res.content?.[0]?.text || `工具 ${name} 调用失败`;
+    throw new Error(errText);
+  }
+  return extractPayload(res);
+}
+
+function applySnapshot(snap) {
+  state.snapshot = snap || null;
+  state.loading = false;
+  state.error = '';
+  if (snap?.topics?.length > 0) {
+    const stillExists = snap.topics.some((t) => t.slug === state.selectedTopicSlug);
+    if (!stillExists) {
+      state.selectedTopicSlug = snap.topics[0].slug;
+      state.topicDetail = null;
+    }
+  } else {
+    state.selectedTopicSlug = '';
+    state.topicDetail = null;
+  }
+}
+
+async function loadSnapshot() {
+  const seq = ++state.loadSeq;
+  state.loading = true;
+  state.error = '';
+  renderView();
+  try {
+    const snap = await callAppTool('memory_ui_snapshot', {
+      ...(state.workspace ? { workspace: state.workspace } : {}),
+      ...(state.query ? { query: state.query } : {}),
+      ...(state.category ? { category: state.category } : {}),
+      includeForgotten: state.includeForgotten,
+      includeSuperseded: state.includeSuperseded,
+    });
+    if (seq !== state.loadSeq) return;
+    applySnapshot(snap);
+  } catch (err) {
+    if (seq !== state.loadSeq) return;
+    state.error = err?.message || '读取记忆快照失败';
+  } finally {
+    if (seq === state.loadSeq) {
+      state.loading = false;
+      renderView();
+    }
+  }
+}
+
+async function openTopic(nameOrSlug) {
+  if (!nameOrSlug) return;
+  state.activeTab = 'topics';
+  renderTabsAndToolbar();
+  try {
+    const detail = await callAppTool('memory_ui_topic_detail', { name: nameOrSlug });
+    if (detail?.found && detail.topic) {
+      state.selectedTopicSlug = detail.topic.slug;
+      state.topicDetail = detail;
+    } else {
+      showToast(`主题页「${nameOrSlug}」尚未创建`);
+    }
+  } catch (err) {
+    showToast(err?.message || '读取主题详情失败');
+  }
+  renderContent();
+}
+
+async function runAudit() {
+  state.auditLoading = true;
+  renderContent();
+  try {
+    const report = await callAppTool('memory_ui_audit', {
+      ...(state.workspace ? { workspace: state.workspace } : {}),
+    });
+    state.auditReport = report;
+  } catch (err) {
+    showToast(err?.message || '运行体检失败');
+  } finally {
+    state.auditLoading = false;
+    renderContent();
+  }
+}
+
+async function toggleForgetMemory(id, undo) {
+  if (!id || state.busyIds.has(id)) return;
+  state.busyIds.add(id);
+  renderContent();
+  try {
+    const res = await callAppTool('memory_ui_forget', {
+      id,
+      undo: Boolean(undo),
+      ...(undo ? {} : { reason: '面板手动标记别再提' }),
+    });
+    if (res?.ok) {
+      showToast(undo ? '已恢复该条记忆' : '已标记为「别再提」');
+      await loadSnapshot();
+      if (state.auditReport) {
+        await runAudit();
+      }
+    } else {
+      showToast('未找到目标记忆或存在冲突');
+    }
+  } catch (err) {
+    showToast(err?.message || '操作失败');
+  } finally {
+    state.busyIds.delete(id);
+    renderContent();
+  }
+}
+
+function renderTopicBodyHtml(body, outLinks = []) {
+  if (!body) return '<span class="brand-sub">（暂无正文）</span>';
+  const linkMap = new Map(outLinks.map((l) => [l.raw.trim(), l]));
+  const parts = String(body).split(/(```[\s\S]*?```|`[^`\r\n]*`)/g);
+  return parts
+    .map((chunk, idx) => {
+      if (idx % 2 === 1) {
+        return `<code class="mono">${escapeHtml(chunk)}</code>`;
+      }
+      return escapeHtml(chunk).replace(/\[\[([^\]\r\n]+)\]\]/g, (_, innerEsc) => {
+        const rawInner = innerEsc
+          .replace(/&amp;/g, '&')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&#39;/g, "'");
+        const targetName = rawInner.split('|')[0].split('#')[0].trim();
+        const meta = linkMap.get(targetName);
+        const exists = meta ? meta.exists : true;
+        const targetSlug = meta?.slug || targetName;
+        return `<button type="button" class="wikilink-btn${exists ? '' : ' broken'}" data-action="open-topic" data-topic="${escapeHtml(targetSlug)}" title="${exists ? '点击跳转主题页' : '断链：尚未创建该主题页'}">[[${innerEsc}]]</button>`;
+      });
+    })
+    .join('');
+}
+
+function mountShell() {
+  const root = document.getElementById('root');
+  if (!root || state.shellMounted) return;
+  state.shellMounted = true;
+  root.innerHTML = `
+    <header class="header">
+      <div class="brand">
+        <div>
+          <h1 class="brand-title">随身哈基米 · 记忆面板</h1>
+          <div id="ledger-path" class="brand-sub">正在加载本地记忆账本...</div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button type="button" id="btn-refresh" class="btn">刷新</button>
+      </div>
+    </header>
+    <div id="stats-row" class="stats-row"></div>
+    <nav id="tabs-row" class="tabs"></nav>
+    <div id="toolbar-row" class="toolbar">
+      <input id="search-input" class="input search-input" type="search" placeholder="搜索记忆、工作区、标签或主题（支持中文无空格）..." />
+      <select id="ws-select" class="select" aria-label="工作区筛选"></select>
+      <select id="cat-select" class="select" aria-label="记忆分类筛选">
+        <option value="">全部分类</option>
+        <option value="decision">拍板 (decision)</option>
+        <option value="lesson">经验/坑 (lesson)</option>
+        <option value="architecture">架构 (architecture)</option>
+        <option value="workflow">流程 (workflow)</option>
+        <option value="note">笔记 (note)</option>
+      </select>
+      <label id="wrap-forgotten" class="check-label"><input id="chk-forgotten" type="checkbox" /> 含已遗忘</label>
+      <label id="wrap-superseded" class="check-label"><input id="chk-superseded" type="checkbox" /> 含已替代</label>
+    </div>
+    <main id="content-area"></main>
+    <div id="toast-box" class="toast hidden"></div>
+  `;
+
+  document.getElementById('btn-refresh')?.addEventListener('click', () => {
+    loadSnapshot();
+    if (state.activeTab === 'audit') runAudit();
+  });
+
+  document.getElementById('search-input')?.addEventListener('input', (e) => {
+    state.query = e.target.value;
+    if (state.searchTimer) clearTimeout(state.searchTimer);
+    state.searchTimer = setTimeout(() => {
+      loadSnapshot();
+    }, 200);
+  });
+
+  document.getElementById('ws-select')?.addEventListener('change', (e) => {
+    state.workspace = e.target.value;
+    loadSnapshot();
+    if (state.activeTab === 'audit') runAudit();
+  });
+
+  document.getElementById('cat-select')?.addEventListener('change', (e) => {
+    state.category = e.target.value;
+    loadSnapshot();
+  });
+
+  document.getElementById('chk-forgotten')?.addEventListener('change', (e) => {
+    state.includeForgotten = Boolean(e.target.checked);
+    loadSnapshot();
+  });
+
+  document.getElementById('chk-superseded')?.addEventListener('change', (e) => {
+    state.includeSuperseded = Boolean(e.target.checked);
+    loadSnapshot();
+  });
+
+  root.addEventListener('click', async (e) => {
+    const target = e.target.closest('[data-action]');
+    if (!target) return;
+    const action = target.getAttribute('data-action');
+
+    if (action === 'switch-tab') {
+      const nextTab = target.getAttribute('data-tab');
+      if (nextTab) {
+        state.activeTab = nextTab;
+        renderTabsAndToolbar();
+        renderContent();
+        if (nextTab === 'audit' && !state.auditReport && !state.auditLoading) {
+          runAudit();
+        }
+      }
+      return;
+    }
+
+    if (action === 'filter-workspace') {
+      const ws = target.getAttribute('data-ws') || '';
+      state.workspace = ws;
+      state.activeTab = 'memories';
+      renderTabsAndToolbar();
+      loadSnapshot();
+      return;
+    }
+
+    if (action === 'forget' || action === 'restore') {
+      const id = target.getAttribute('data-id');
+      await toggleForgetMemory(id, action === 'restore');
+      return;
+    }
+
+    if (action === 'select-topic') {
+      const slug = target.getAttribute('data-slug');
+      state.selectedTopicSlug = slug || '';
+      state.topicDetail = null;
+      renderContent();
+      return;
+    }
+
+    if (action === 'open-topic') {
+      const topicName = target.getAttribute('data-topic');
+      await openTopic(topicName);
+      return;
+    }
+
+    if (action === 'copy-id') {
+      const val = target.getAttribute('data-id') || '';
+      try {
+        await navigator.clipboard.writeText(val);
+        showToast(`已复制 ID：${val}`);
+      } catch {
+        showToast(`ID：${val}`);
+      }
+      return;
+    }
+
+    if (action === 'run-audit') {
+      await runAudit();
+      return;
+    }
+
+    if (action === 'ask-ai-cleanup') {
+      if (!state.canSendMessage) return;
+      try {
+        const scopeText = state.workspace ? `工作区「${state.workspace}」的` : '全部跨工作区';
+        const res = await app.sendMessage({
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `请根据 memory_audit 刚查出的${scopeText}体检报告，带我做一次 1 分钟「清醒梦」记忆归并整理（用 supersedes 合并重复项、清理悬空或陈旧条目、补齐主题双链与来源标注）。`,
+            },
+          ],
+        });
+        showToast(res?.isError ? '宿主拒绝发送消息' : '已发送到当前对话');
+      } catch (err) {
+        showToast(err?.message || '发送失败');
+      }
+    }
+  });
+}
+
+function renderTabsAndToolbar() {
+  mountShell();
+  const snap = state.snapshot;
+  const ledgerEl = document.getElementById('ledger-path');
+  if (ledgerEl && snap?.dataDir) {
+    ledgerEl.textContent = `账本位置：${snap.dataDir}`;
+  }
+
+  const statsEl = document.getElementById('stats-row');
+  if (statsEl && snap?.stats) {
+    const s = snap.stats;
+    statsEl.innerHTML = `
+      <span class="stat-pill">活跃记忆 <strong>${s.activeMemoryCount}</strong></span>
+      <span class="stat-pill">项目地图 <strong>${s.projectCount}</strong></span>
+      <span class="stat-pill">跨区主题 <strong>${s.topicCount}</strong></span>
+      <span class="stat-pill">长期偏好 <strong>${s.preferenceCount}</strong></span>
+      <span class="stat-pill">会话索引 <strong>${s.sessionCount}</strong></span>
+      ${s.forgottenCount > 0 ? `<span class="stat-pill">已遗忘 <strong>${s.forgottenCount}</strong></span>` : ''}
+      ${s.badMemoryLines > 0 ? `<span class="stat-pill badge-warn">损坏行 <strong>${s.badMemoryLines}</strong></span>` : ''}
+    `;
+  }
+
+  const tabsEl = document.getElementById('tabs-row');
+  if (tabsEl) {
+    tabsEl.innerHTML = TABS.map(
+      (t) =>
+        `<button type="button" class="tab-btn${state.activeTab === t.id ? ' active' : ''}" data-action="switch-tab" data-tab="${t.id}">${t.label}</button>`
+    ).join('');
+  }
+
+  const toolbarEl = document.getElementById('toolbar-row');
+  const isAudit = state.activeTab === 'audit';
+  if (toolbarEl) {
+    toolbarEl.className = isAudit ? 'toolbar hidden' : 'toolbar';
+  }
+
+  const searchEl = document.getElementById('search-input');
+  if (searchEl && searchEl.value !== state.query && document.activeElement !== searchEl) {
+    searchEl.value = state.query;
+  }
+
+  const wsSelect = document.getElementById('ws-select');
+  if (wsSelect) {
+    const list = snap?.workspaces || [];
+    const options = ['<option value="">全部工作区</option>'].concat(
+      list.map(
+        (w) =>
+          `<option value="${escapeHtml(w)}"${w === state.workspace ? ' selected' : ''}>${escapeHtml(w)}</option>`
+      )
+    );
+    wsSelect.innerHTML = options.join('');
+    wsSelect.value = state.workspace;
+  }
+
+  const showMemFilters = state.activeTab === 'memories';
+  const catEl = document.getElementById('cat-select');
+  const fWrap = document.getElementById('wrap-forgotten');
+  const sWrap = document.getElementById('wrap-superseded');
+  if (catEl) {
+    catEl.className = showMemFilters ? 'select' : 'select hidden';
+    catEl.value = state.category;
+  }
+  if (fWrap) fWrap.className = showMemFilters ? 'check-label' : 'check-label hidden';
+  if (sWrap) sWrap.className = showMemFilters ? 'check-label' : 'check-label hidden';
+}
+
+function renderMemoriesTab(snap) {
+  const list = snap?.memories || [];
+  if (list.length === 0) {
+    return '<div class="empty-box">当前筛选条件下暂无记忆条目。</div>';
+  }
+  return `<div class="list">${list
+    .map((m) => {
+      const catLabel = CATEGORY_LABELS[m.category] || m.category;
+      const busy = state.busyIds.has(m.id);
+      const isMuted = m.forgotten || Boolean(m.supersededBy);
+      const tagsHtml = (m.tags || [])
+        .map((tag) => `<span class="badge">#${escapeHtml(tag)}</span>`)
+        .join('');
+      return `
+        <article class="card${isMuted ? ' muted' : ''}">
+          <div class="card-head">
+            <div class="meta-row">
+              <span class="badge badge-accent">${escapeHtml(m.workspace)}</span>
+              <span class="badge">${escapeHtml(catLabel)}</span>
+              ${m.forgotten ? '<span class="badge badge-danger">已遗忘</span>' : ''}
+              ${m.supersededBy ? `<span class="badge badge-warn">已被 ${escapeHtml(m.supersededBy)} 替代</span>` : ''}
+              ${m.supersedes ? `<span class="badge badge-ok">更正自 ${escapeHtml(m.supersedes)}</span>` : ''}
+            </div>
+            <div>
+              ${
+                m.forgotten
+                  ? `<button type="button" class="btn btn-sm" data-action="restore" data-id="${escapeHtml(m.id)}" ${busy ? 'disabled' : ''}>恢复</button>`
+                  : `<button type="button" class="btn btn-sm btn-danger" data-action="forget" data-id="${escapeHtml(m.id)}" ${busy ? 'disabled' : ''}>别再提</button>`
+              }
+            </div>
+          </div>
+          <p class="card-title">${escapeHtml(m.summary)}</p>
+          ${m.detail ? `<p class="card-detail">${escapeHtml(m.detail)}</p>` : ''}
+          <div class="card-foot">
+            <div class="meta-row">${tagsHtml}</div>
+            <div class="meta-row">
+              <span class="mono">${escapeHtml(m.id)}</span>
+              <span>· ${escapeHtml(formatShortTime(m.ts))}</span>
+            </div>
+          </div>
+        </article>
+      `;
+    })
+    .join('')}</div>`;
+}
+
+function renderProjectsTab(snap) {
+  const list = snap?.projects || [];
+  if (list.length === 0) {
+    return '<div class="empty-box">当前筛选条件下暂无项目地图记录。</div>';
+  }
+  return `<div class="list">${list
+    .map(
+      (p) => `
+      <article class="card">
+        <div class="card-head">
+          <div class="meta-row">
+            <span class="badge badge-accent">${escapeHtml(p.workspace)}</span>
+            ${p.updatedAt ? `<span class="badge">更新：${escapeHtml(p.updatedAt)}</span>` : ''}
+          </div>
+          <button type="button" class="btn btn-sm" data-action="filter-workspace" data-ws="${escapeHtml(p.workspace)}">查看该区记忆</button>
+        </div>
+        <p class="card-title">${escapeHtml(p.summary || '（暂无现状描述）')}</p>
+        ${p.detail ? `<p class="card-detail">${escapeHtml(p.detail)}</p>` : ''}
+        ${p.workspacePath ? `<div class="card-foot"><span class="mono">${escapeHtml(p.workspacePath)}</span></div>` : ''}
+      </article>
+    `
+    )
+    .join('')}</div>`;
+}
+
+function renderTopicsTab(snap) {
+  const topics = snap?.topics || [];
+  if (topics.length === 0) {
+    return '<div class="empty-box">暂无跨区主题页（可在对话中让助手用 memory_topic 沉淀跨工作区共性专题）。</div>';
+  }
+
+  const active = topics.find((t) => t.slug === state.selectedTopicSlug) || topics[0];
+  const detailObj =
+    state.topicDetail?.found && state.topicDetail.topic?.slug === active.slug
+      ? state.topicDetail
+      : null;
+  const viewTopic = detailObj?.topic || active;
+  const outLinks = detailObj?.resolvedOutLinks || active.outLinks || [];
+  const inLinks = detailObj?.inLinks || active.inLinks || [];
+  const relatedMemories = detailObj?.relatedMemories || [];
+
+  const listHtml = topics
+    .map(
+      (t) => `
+      <button type="button" class="topic-item${t.slug === active.slug ? ' active' : ''}" data-action="select-topic" data-slug="${escapeHtml(t.slug)}">
+        <div class="meta-row">
+          ${t.pin ? '<span class="badge badge-accent">置顶</span>' : ''}
+          <strong>${escapeHtml(t.title)}</strong>
+        </div>
+        <div class="brand-sub" style="margin-top:4px;">
+          入链 ${t.inLinks.length} · 出链 ${t.outLinks.length}${t.workspaces.length ? ` · ${escapeHtml(t.workspaces.join(', '))}` : ''}
+        </div>
+      </button>
+    `
+    )
+    .join('');
+
+  const outHtml = outLinks.length
+    ? `<div class="section-title">出链（[[双链]]）</div><div class="link-pills">${outLinks
+        .map(
+          (l) =>
+            `<button type="button" class="wikilink-btn${l.exists ? '' : ' broken'}" data-action="open-topic" data-topic="${escapeHtml(l.slug)}">[[${escapeHtml(l.title)}]]${l.exists ? '' : ' ⚠️断链'}</button>`
+        )
+        .join('')}</div>`
+    : '';
+
+  const inHtml = inLinks.length
+    ? `<div class="section-title">反向入链</div><div class="link-pills">${inLinks
+        .map(
+          (l) =>
+            `<button type="button" class="wikilink-btn" data-action="open-topic" data-topic="${escapeHtml(l.slug)}">[[${escapeHtml(l.title)}]]</button>`
+        )
+        .join('')}</div>`
+    : '';
+
+  const relMemHtml = relatedMemories.length
+    ? `<div class="section-title">标签关联记忆</div><div class="list">${relatedMemories
+        .map(
+          (m) => `
+          <div class="card">
+            <div class="meta-row">
+              <span class="badge badge-accent">${escapeHtml(m.workspace)}</span>
+              <span class="mono">${escapeHtml(m.id)}</span>
+            </div>
+            <p class="card-title" style="margin-top:4px;">${escapeHtml(m.summary)}</p>
+          </div>`
+        )
+        .join('')}</div>`
+    : '';
+
+  return `
+    <div class="topics-layout">
+      <div>${listHtml}</div>
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title" style="font-size:15px;">[[${escapeHtml(viewTopic.title)}]]</h2>
+            <div class="meta-row">
+              ${viewTopic.pin ? '<span class="badge badge-accent">📌 置顶</span>' : ''}
+              ${viewTopic.updated ? `<span class="badge">更新：${escapeHtml(viewTopic.updated)}</span>` : ''}
+              ${(viewTopic.workspaces || []).map((w) => `<span class="badge">${escapeHtml(w)}</span>`).join('')}
+              ${(viewTopic.aliases || []).map((a) => `<span class="badge">别名:${escapeHtml(a)}</span>`).join('')}
+              ${viewTopic.parseError ? '<span class="badge badge-warn">Frontmatter 异常</span>' : ''}
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm" data-action="open-topic" data-topic="${escapeHtml(viewTopic.slug)}">加载关联记忆</button>
+        </div>
+        <div class="topic-body">${renderTopicBodyHtml(viewTopic.body, outLinks)}</div>
+        ${outHtml}
+        ${inHtml}
+        ${relMemHtml}
+      </section>
+    </div>
+  `;
+}
+
+function renderSessionsTab(snap) {
+  const prefs = snap?.preferences || [];
+  const sessions = snap?.sessions || [];
+
+  const prefHtml =
+    prefs.length === 0
+      ? '<div class="empty-box">暂无长期协作偏好条目。</div>'
+      : `<div class="list">${prefs
+          .map(
+            (p) => `
+            <div class="card">
+              <p class="card-title">${escapeHtml(p.text)}</p>
+              ${p.detail ? `<p class="card-detail">${escapeHtml(p.detail)}</p>` : ''}
+              ${p.updatedAt ? `<div class="card-foot"><span>更新：${escapeHtml(p.updatedAt)}</span></div>` : ''}
+            </div>
+          `
+          )
+          .join('')}</div>`;
+
+  const sessHtml =
+    sessions.length === 0
+      ? '<div class="empty-box">当前筛选条件下暂无会话索引记录。</div>'
+      : `<div class="list">${sessions
+          .map(
+            (s) => `
+            <div class="card">
+              <div class="card-head">
+                <div class="meta-row">
+                  <span class="badge badge-accent">${escapeHtml(s.workspace)}</span>
+                  <span class="badge">${s.turns} 轮</span>
+                  <span class="badge">${escapeHtml(formatShortTime(s.updatedAt))}</span>
+                </div>
+                <button type="button" class="btn btn-sm" data-action="copy-id" data-id="${escapeHtml(s.conversationId)}">复制 ID</button>
+              </div>
+              <p class="card-title">${escapeHtml(s.lastUserInput || '（无首轮摘要）')}</p>
+              <div class="card-foot"><span class="mono">id: ${escapeHtml(s.conversationId)}</span></div>
+            </div>
+          `
+          )
+          .join('')}</div>`;
+
+  return `
+    <div class="section-title">长期协作偏好（${prefs.length}）</div>
+    ${prefHtml}
+    <div class="section-title" style="margin-top:16px;">最近跨区会话索引（${sessions.length}）</div>
+    ${sessHtml}
+  `;
+}
+
+function renderAuditTab() {
+  const headerBar = `
+    <div class="toolbar" style="justify-content:space-between;">
+      <div class="meta-row">
+        <strong>零 LLM 清醒梦体检</strong>
+        <span class="brand-sub">${state.workspace ? `当前范围：${escapeHtml(state.workspace)}` : '当前范围：全工作区'}</span>
+      </div>
+      <div class="meta-row">
+        ${
+          state.canSendMessage && state.auditReport?.details?.tips?.length
+            ? '<button type="button" class="btn btn-primary" data-action="ask-ai-cleanup">让 AI 帮我归并整理</button>'
+            : ''
+        }
+        <button type="button" class="btn" data-action="run-audit" ${state.auditLoading ? 'disabled' : ''}>${state.auditLoading ? '体检中...' : '立即体检'}</button>
+      </div>
+    </div>
+  `;
+
+  if (state.auditLoading && !state.auditReport) {
+    return `${headerBar}<div class="empty-box">正在执行确定性体检...</div>`;
+  }
+  if (!state.auditReport) {
+    return `${headerBar}<div class="empty-box">点击右上角「立即体检」扫描账本健康状态（严格只读，不修改任何文件）。</div>`;
+  }
+
+  const s = state.auditReport.summary || {};
+  const d = state.auditReport.details || {};
+  const maxChars = s.maxChars || 3200;
+  const pct = Math.min(100, Math.round(((s.injectedChars || 0) / maxChars) * 100));
+  const fillCls = s.hasTruncation || pct >= 95 ? 'danger' : pct >= 75 ? 'warn' : '';
+
+  const issueCards = [];
+  if ((d.staleProjects || []).length > 0) {
+    issueCards.push(`
+      <div class="card">
+        <div class="card-title">陈旧项目地图 (${d.staleProjects.length})</div>
+        ${d.staleProjects
+          .map(
+            (p) =>
+              `<div class="card-detail">• [${escapeHtml(p.workspace)}] 最后更新：${escapeHtml(p.updatedAt)}（${p.ageDays === null ? '时间未知' : `已 ${p.ageDays} 天未更新`}）</div>`
+          )
+          .join('')}
+      </div>
+    `);
+  }
+  if ((d.duplicates || []).length > 0) {
+    issueCards.push(`
+      <div class="card">
+        <div class="card-title">高相似重复记忆候选 (${d.duplicates.length})</div>
+        ${d.duplicates
+          .map(
+            (pair) =>
+              `<div class="card-detail">• 相似度 ${pair.similarity}%：<span class="mono">${escapeHtml(pair.a.id)}</span> [${escapeHtml(pair.a.workspace)}]「${escapeHtml(pair.a.summary)}」 ↔ <span class="mono">${escapeHtml(pair.b.id)}</span> [${escapeHtml(pair.b.workspace)}]「${escapeHtml(pair.b.summary)}」</div>`
+          )
+          .join('')}
+      </div>
+    `);
+  }
+  if ((d.danglingSupersedes || []).length + (d.forkConflicts || []).length + (d.longChains || []).length > 0) {
+    issueCards.push(`
+      <div class="card">
+        <div class="card-title">supersedes 更正链告警</div>
+        ${(d.danglingSupersedes || [])
+          .map((x) => `<div class="card-detail">• ⚠️ 悬空引用：<span class="mono">${escapeHtml(x.id)}</span> → 不存在 <span class="mono">${escapeHtml(x.target)}</span></div>`)
+          .join('')}
+        ${(d.forkConflicts || [])
+          .map((x) => `<div class="card-detail">• ⚠️ 分叉冲突：<span class="mono">${escapeHtml(x.oldId)}</span> 被多条替代（${escapeHtml(x.newIds.join(', '))}）</div>`)
+          .join('')}
+        ${(d.longChains || [])
+          .map((ch) => `<div class="card-detail">• 📏 过深链条（${ch.length} 层）：${escapeHtml(ch.join(' → '))}</div>`)
+          .join('')}
+      </div>
+    `);
+  }
+  if (
+    (d.brokenLinks || []).length +
+      (d.orphanTopics || []).length +
+      (d.aliasConflicts || []).length +
+      (d.oversizedTopics || []).length +
+      (d.parseErrorTopics || []).length +
+      (d.missingSourceTopics || []).length >
+    0
+  ) {
+    issueCards.push(`
+      <div class="card">
+        <div class="card-title">跨区主题与 [[双链]] 健康度</div>
+        ${(d.brokenLinks || [])
+          .map((b) => `<div class="card-detail">• 🔗 断链：[[${escapeHtml(b.fromTitle)}]] → [[${escapeHtml(b.targetRaw)}]]</div>`)
+          .join('')}
+        ${(d.orphanTopics || [])
+          .map((o) => `<div class="card-detail">• 🏝️ 孤儿页：[[${escapeHtml(o.title)}]]</div>`)
+          .join('')}
+        ${(d.aliasConflicts || [])
+          .map((a) => `<div class="card-detail">• ⚔️ 别名冲突：${escapeHtml(a.slug)}（${escapeHtml(a.topics.join(', '))}）</div>`)
+          .join('')}
+        ${(d.oversizedTopics || [])
+          .map((v) => `<div class="card-detail">• 📦 超大页：[[${escapeHtml(v.title)}]]（${v.length} 字）</div>`)
+          .join('')}
+        ${(d.parseErrorTopics || [])
+          .map((p) => `<div class="card-detail">• ⚠️ Frontmatter 解析异常：${escapeHtml(p.slug)}.md</div>`)
+          .join('')}
+        ${(d.missingSourceTopics || [])
+          .map((m) => `<div class="card-detail">• 📝 缺来源标注：[[${escapeHtml(m.title)}]]</div>`)
+          .join('')}
+      </div>
+    `);
+  }
+
+  return `
+    ${headerBar}
+    <div class="card" style="margin-bottom:10px;">
+      <div class="card-head">
+        <strong>SessionStart 开场注入预算</strong>
+        <span class="badge ${fillCls === 'danger' ? 'badge-danger' : fillCls === 'warn' ? 'badge-warn' : 'badge-ok'}">${s.injectedChars || 0} / ${maxChars} 字符（${pct}%）${s.hasTruncation ? ' · 存在截断' : ''}</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill ${fillCls}" style="width:${pct}%"></div></div>
+    </div>
+    <div class="audit-grid">
+      <div class="metric-box"><div class="metric-val">${s.activeCount ?? 0}</div><div class="metric-lbl">活跃记忆</div></div>
+      <div class="metric-box"><div class="metric-val">${(s.supersededCount ?? 0) + (s.forgottenCount ?? 0)}</div><div class="metric-lbl">已替代 / 已遗忘</div></div>
+      <div class="metric-box"><div class="metric-val">${s.projectCount ?? 0}</div><div class="metric-lbl">项目地图</div></div>
+      <div class="metric-box"><div class="metric-val">${s.topicCount ?? 0}</div><div class="metric-lbl">跨区主题页</div></div>
+      <div class="metric-box"><div class="metric-val">${s.badLines ?? 0}</div><div class="metric-lbl">损坏行</div></div>
+    </div>
+    <div class="list">
+      ${issueCards.length > 0 ? issueCards.join('') : '<div class="empty-box">账本整体清爽健康，未发现异常条目。</div>'}
+      ${
+        (d.tips || []).length > 0
+          ? `<div class="card"><div class="card-title">1 分钟清醒梦整理建议</div>${d.tips.map((t) => `<div class="card-detail">• ${escapeHtml(t)}</div>`).join('')}</div>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+function renderContent() {
+  const contentEl = document.getElementById('content-area');
+  if (!contentEl) return;
+  if (state.error) {
+    contentEl.innerHTML = `<div class="empty-box">${escapeHtml(state.error)}</div>`;
+    return;
+  }
+  if (state.loading && !state.snapshot) {
+    contentEl.innerHTML = '<div class="empty-box">正在读取随身哈基米记忆账本...</div>';
+    return;
+  }
+
+  if (state.activeTab === 'memories') {
+    contentEl.innerHTML = renderMemoriesTab(state.snapshot);
+  } else if (state.activeTab === 'projects') {
+    contentEl.innerHTML = renderProjectsTab(state.snapshot);
+  } else if (state.activeTab === 'topics') {
+    contentEl.innerHTML = renderTopicsTab(state.snapshot);
+  } else if (state.activeTab === 'sessions') {
+    contentEl.innerHTML = renderSessionsTab(state.snapshot);
+  } else if (state.activeTab === 'audit') {
+    contentEl.innerHTML = renderAuditTab();
+  }
+}
+
+function renderView() {
+  renderTabsAndToolbar();
+  renderContent();
+  renderToast();
+}
+
+async function bootstrap() {
+  mountShell();
+  renderView();
+
+  // 按 MCP Apps 规范：先绑定事件处理器，再 connect()
+  app.ontoolinput = ({ arguments: args }) => {
+    if (!args || typeof args !== 'object') return;
+    if (args.tab && TABS.some((t) => t.id === args.tab)) {
+      state.activeTab = args.tab;
+    }
+    if (typeof args.workspace === 'string') state.workspace = args.workspace.trim();
+    if (typeof args.query === 'string') state.query = args.query.trim();
+    renderTabsAndToolbar();
+  };
+
+  app.ontoolresult = (result) => {
+    const payload = extractPayload(result);
+    if (!payload) return;
+    if (state.fallbackTimer) {
+      clearTimeout(state.fallbackTimer);
+      state.fallbackTimer = null;
+    }
+    let changed = false;
+    if (payload.initialTab && TABS.some((t) => t.id === payload.initialTab)) {
+      state.activeTab = payload.initialTab;
+    }
+    if (typeof payload.initialWorkspace === 'string' && payload.initialWorkspace !== state.workspace) {
+      state.workspace = payload.initialWorkspace;
+      changed = true;
+    }
+    if (typeof payload.initialQuery === 'string' && payload.initialQuery !== state.query) {
+      state.query = payload.initialQuery;
+      changed = true;
+    }
+    if (payload.initialSnapshot) {
+      state.hydratedFromToolResult = true;
+      state.loadSeq += 1;
+      applySnapshot(payload.initialSnapshot);
+      renderView();
+      if (state.activeTab === 'audit' && !state.auditReport) {
+        runAudit();
+      }
+      return;
+    }
+    renderTabsAndToolbar();
+    if (changed || !state.snapshot) {
+      loadSnapshot();
+    } else if (state.activeTab === 'audit' && !state.auditReport) {
+      runAudit();
+    } else {
+      renderContent();
+    }
+  };
+
+  app.ontoolcancelled = ({ reason }) => {
+    state.loading = false;
+    state.auditLoading = false;
+    showToast(reason ? `操作已取消：${reason}` : '操作已取消');
+    renderView();
+  };
+
+  app.onhostcontextchanged = (ctx) => {
+    applyHostCtx(ctx);
+  };
+
+  try {
+    await app.connect();
+    applyHostCtx(app.getHostContext());
+    const caps = app.getHostCapabilities();
+    state.canSendMessage = Boolean(caps?.message);
+    if (!state.hydratedFromToolResult && !state.snapshot) {
+      state.fallbackTimer = setTimeout(() => {
+        state.fallbackTimer = null;
+        if (!state.hydratedFromToolResult && !state.snapshot) {
+          loadSnapshot();
+        }
+      }, 40);
+    } else if (state.activeTab === 'audit' && !state.auditReport) {
+      await runAudit();
+    }
+  } catch (err) {
+    state.loading = false;
+    state.error = err?.message || '连接 Antigravity 宿主失败，请刷新面板重试';
+    renderView();
+  }
+}
+
+bootstrap();
