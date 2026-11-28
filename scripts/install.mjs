@@ -80,6 +80,9 @@ export function installPlugin(opts = {}) {
   copyFileEnsure(path.join(REPO_ROOT, 'README.md'), path.join(targetDir, 'README.md'));
   copyFileEnsure(path.join(REPO_ROOT, 'rules', 'AGENTS.md'), path.join(targetDir, 'rules', 'AGENTS.md'));
   copyDirRecursive(path.join(REPO_ROOT, 'lib'), path.join(targetDir, 'lib'));
+  if (fs.existsSync(path.join(REPO_ROOT, 'assets'))) {
+    copyDirRecursive(path.join(REPO_ROOT, 'assets'), path.join(targetDir, 'assets'));
+  }
   if (fs.existsSync(path.join(REPO_ROOT, 'ui', 'dashboard.html'))) {
     copyFileEnsure(
       path.join(REPO_ROOT, 'ui', 'dashboard.html'),
