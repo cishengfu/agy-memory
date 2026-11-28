@@ -3,6 +3,8 @@
 一个零依赖、KV-Cache 友好的 **Google Antigravity** 跨工作区轻量长期记忆插件。  
 让 AI 在不同工作区、不同会话之间持续记住你们共同沉淀的项目背景、踩坑经验、关键拍板与协作偏好，同时严格分区防串台。
 
+> 📖 延伸阅读：[详细原理、装与没装对照与大白话指南（docs/GUIDE.md）](./docs/GUIDE.md)
+
 ## 核心特性
 
 1. **纯文本账本与跨区主题库（默认位于 `~/.agy-memory/`，与插件代码物理隔离，按设备分片 + 并发目录锁，100% 向后兼容老数据）**
@@ -57,17 +59,17 @@ node scripts/install.mjs
   # 3. 查看当前设备 ID、分片数与仓库状态
   node scripts/sync.mjs status
   ```
-- **定时冷备份与还原（`scripts/backup.mjs`，零依赖调用系统 `tar`）**：适合定期把 `~/.agy-memory/` 打包落到云盘本地同步目录或移动硬盘：
+- **定时冷备份与云盘配额自适应同步（`scripts/backup.mjs` & `scripts/auto-backup.mjs`）**：适合定期把 `~/.agy-memory/` 打包落到移动硬盘或通过 `rclone` 无感自动上传云盘（支持 `--slim` 极简核心包及按云端总配额/剩余空间自动从完整包降级为缩减包）：
   ```bash
-  # 执行一次冷备份并保留最近 14 份
+  # 执行一次冷备份并保留最近 14 份（可选 --slim 生成剔除 .git 与本机日志的极简包）
   node scripts/backup.mjs backup --dest "<你的云盘或硬盘备份目录>" --keep 14
 
   # 查看已有备份 / 从归档演练还原到空目录
   node scripts/backup.mjs list --dest "<你的云盘或硬盘备份目录>"
   node scripts/backup.mjs restore "<备份文件.tar.gz>" --target "<空目录路径>"
 
-  # 打印 Windows 计划任务 / macOS & Linux cron 定时命令（按需自行注册）
-  node scripts/backup.mjs schedule-hint --dest "<你的云盘或硬盘备份目录>" --time 22:00
+  # 打印 Windows 计划任务 / macOS & Linux cron 定时命令（按需传入 --rclone-remote 联动云端）
+  node scripts/backup.mjs schedule-hint --dest "<你的云盘或硬盘备份目录>" --time 22:00 --rclone-remote "gdrive:AGY-Memory-Backups"
   ```
 
 ## 卸载方式

@@ -38,6 +38,11 @@ import { auditMemories } from '../lib/audit.mjs';
 import { buildDashboardSnapshot } from '../lib/dashboard.mjs';
 import { clipBlockSafe, clipSafe, slugifyTopicName } from '../lib/text.mjs';
 import { extractWikiLinks, listTopics, readTopic, writeTopic } from '../lib/topics.mjs';
+import {
+  decideCloudPolicy,
+  parseWindowsSystemProxy,
+  syncBackupToRclone,
+} from '../lib/cloud.mjs';
 import { installPlugin } from '../scripts/install.mjs';
 import { getSyncStatus, initSyncRepo, syncRepo } from '../scripts/sync.mjs';
 import { backupLedger, buildScheduleHint, listBackups, restoreLedger } from '../scripts/backup.mjs';
@@ -1687,6 +1692,202 @@ test('auto-backup.mjs: 串行执行 Git 同步与冷备份，sync 失败时仍�
 
     const logLines = fs.readFileSync(r3.logPath, 'utf8').trim().split(/\r?\n/);
     assert.equal(logLines.length, 3);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('backup.mjs slim 模式: 产出 agy-memory-slim 包、剔除 .git 与本机文件并可完整还原', () => {
+  const root = makeTempDir('agy-slim-test-');
+  const dataDir = path.join(root, 'ledger');
+  const destDir = path.join(root, 'backups');
+  const restoreDir = path.join(root, 'restored');
+  try {
+    ensureStore(dataDir);
+    fs.mkdirSync(path.join(dataDir, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, '.git', 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
+    fs.writeFileSync(path.join(dataDir, 'backup.log'), '{"ok":true}\n', 'utf8');
+    upsertPreference(dataDir, { summary: '缩减包测试偏好' });
+    const mem = addMemory(dataDir, { workspace: 'slim-ws', summary: '缩减包核心记忆' });
+
+    const res = backupLedger({
+      dataDir,
+      dest: destDir,
+      keep: 5,
+      slim: true,
+      now: new Date('2026-11-28T15:00:00+08:00'),
+    });
+    assert.equal(res.slim, true);
+    assert.match(res.archiveName, /^agy-memory-slim-20261128-150000-/);
+
+    const listed = listBackups({ dest: destDir });
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].kind, 'slim');
+
+    restoreLedger({ archivePath: res.archivePath, targetDir: restoreDir });
+    assert.equal(fs.existsSync(path.join(restoreDir, '.git')), false);
+    assert.equal(fs.existsSync(path.join(restoreDir, 'backup.log')), false);
+    assert.equal(fs.existsSync(path.join(restoreDir, 'state.json')), false);
+    assert.equal(fs.existsSync(path.join(restoreDir, 'sessions.jsonl')), false);
+    assert.match(readPreferences(restoreDir), /缩减包测试偏好/);
+    assert.equal(getActiveMemories(restoreDir)[0]?.id, mem.record.id);
+
+    const hint = buildScheduleHint({
+      dest: destDir,
+      dataDir,
+      rcloneRemote: 'gdrive:AGY-Memory-Backups',
+      cloudKeepFull: 30,
+      cloudKeepSlim: 7,
+    });
+    assert.match(hint.windowsSchtasks, /--rclone-remote/);
+    assert.match(hint.windowsSchtasks, /--cloud-keep-full 30/);
+    assert.match(hint.unixCron, /--cloud-keep-slim 7/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('cloud.mjs: 配额自适应判定(full/slim/skip)与 Windows 系统代理解析', () => {
+  const TB = 1024 ** 4;
+  const GB = 1024 ** 3;
+  const MB = 1024 ** 2;
+
+  const pFull = decideCloudPolicy({ total: 5 * TB, used: 300 * MB, free: 5 * TB - 300 * MB });
+  assert.equal(pFull.mode, 'full');
+  assert.equal(pFull.keep, 30);
+
+  const p15G = decideCloudPolicy({ total: 15 * GB, used: 2 * GB, free: 13 * GB });
+  assert.equal(p15G.mode, 'slim');
+  assert.equal(p15G.keep, 7);
+
+  const pLowFree = decideCloudPolicy({ total: 5 * TB, used: 5 * TB - 1.5 * GB, free: 1.5 * GB });
+  assert.equal(pLowFree.mode, 'slim');
+  assert.equal(pLowFree.keep, 7);
+
+  const pTiny = decideCloudPolicy({ total: 15 * GB, used: 15 * GB - 50 * MB, free: 50 * MB });
+  assert.equal(pTiny.mode, 'skip');
+
+  const proxySimple = parseWindowsSystemProxy(
+    '    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    127.0.0.1:8899\r\n'
+  );
+  assert.equal(proxySimple.HTTP_PROXY, 'http://127.0.0.1:8899');
+  assert.equal(proxySimple.HTTPS_PROXY, 'http://127.0.0.1:8899');
+  assert.equal(proxySimple.NO_PROXY, '127.0.0.1,localhost');
+
+  const proxySplit = parseWindowsSystemProxy(
+    '    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    http=127.0.0.1:1080;https=127.0.0.1:1081\r\n'
+  );
+  assert.equal(proxySplit.HTTP_PROXY, 'http://127.0.0.1:1080');
+  assert.equal(proxySplit.HTTPS_PROXY, 'http://127.0.0.1:1081');
+
+  const proxyOff = parseWindowsSystemProxy(
+    '    ProxyEnable    REG_DWORD    0x0\r\n    ProxyServer    REG_SZ    127.0.0.1:8899\r\n'
+  );
+  assert.deepEqual(proxyOff, {});
+});
+
+test('cloud.mjs + auto-backup.mjs 端到端模拟: 5TB 完整轮转 / 15GB 缩减轮转 / 极端低空间跳过与故障隔离', () => {
+  const root = makeTempDir('agy-cloud-e2e-');
+  const dataDir = path.join(root, 'ledger');
+  const destDir = path.join(root, 'backups');
+  const GB = 1024 ** 3;
+  const MB = 1024 ** 2;
+  try {
+    ensureStore(dataDir);
+    addMemory(dataDir, { workspace: 'cloud-ws', summary: '云端自动备份集成测试' });
+
+    const localFull = backupLedger({
+      dataDir,
+      dest: destDir,
+      keep: 14,
+      now: new Date('2026-11-28T15:10:00+08:00'),
+    });
+
+    // 1. 模拟 15GB 套餐降级：自动生成 slim 包上传并按 keepSlim=2 轮转删旧包
+    const slimCalls = [];
+    const mockSlimExec = (_bin, args) => {
+      slimCalls.push(args);
+      if (args[0] === 'about') {
+        return {
+          status: 0,
+          stdout: JSON.stringify({ total: 15 * GB, used: 3 * GB, free: 12 * GB }),
+        };
+      }
+      if (args[0] === 'copyto') {
+        assert.match(args[2], /agy-memory-slim-20261128-151000-/);
+        assert.equal(fs.existsSync(args[1]), true);
+        return { status: 0, stdout: '' };
+      }
+      if (args[0] === 'lsjson') {
+        return {
+          status: 0,
+          stdout: JSON.stringify([
+            { Name: 'agy-memory-slim-20261128-151000-d-test.tar.gz' },
+            { Name: 'agy-memory-backup-20261127-220000-d-test.tar.gz' },
+            { Name: 'agy-memory-backup-20261126-220000-d-test.tar.gz' },
+          ]),
+        };
+      }
+      if (args[0] === 'deletefile') {
+        return { status: 0, stdout: '' };
+      }
+      return { status: 1, stderr: 'unexpected' };
+    };
+
+    const resSlim = syncBackupToRclone({
+      remote: 'gdrive:AGY-Memory-Backups',
+      dataDir,
+      localArchivePath: localFull.archivePath,
+      keepFull: 30,
+      keepSlim: 2,
+      now: new Date('2026-11-28T15:10:00+08:00'),
+      execRclone: mockSlimExec,
+    });
+    assert.equal(resSlim.mode, 'slim');
+    assert.equal(resSlim.keptCount, 2);
+    assert.deepEqual(resSlim.rotatedRemoved, ['agy-memory-backup-20261126-220000-d-test.tar.gz']);
+    assert.equal(
+      slimCalls.some((c) => c[0] === 'deletefile' && c[1].endsWith('20261126-220000-d-test.tar.gz')),
+      true
+    );
+
+    // 2. 模拟剩余空间 <100MB：安全跳过且不调用 copyto
+    let copiedInSkip = false;
+    const resSkip = syncBackupToRclone({
+      remote: 'gdrive:AGY-Memory-Backups',
+      dataDir,
+      localArchivePath: localFull.archivePath,
+      execRclone: (_bin, args) => {
+        if (args[0] === 'about') {
+          return {
+            status: 0,
+            stdout: JSON.stringify({ total: 15 * GB, used: 15 * GB - 40 * MB, free: 40 * MB }),
+          };
+        }
+        if (args[0] === 'copyto') copiedInSkip = true;
+        return { status: 0, stdout: '' };
+      },
+    });
+    assert.equal(resSkip.mode, 'skip');
+    assert.equal(resSkip.skipped, true);
+    assert.equal(copiedInSkip, false);
+
+    // 3. 串联 auto-backup：rclone 报错绝不阻断本地冷备份，并写入 backup.log
+    const resAutoErr = runAutoBackup({
+      dataDir,
+      dest: destDir,
+      keep: 14,
+      rcloneRemote: 'gdrive:AGY-Memory-Backups',
+      execRclone: () => ({ status: 1, stderr: 'simulated oauth expired' }),
+    });
+    assert.equal(resAutoErr.ok, true);
+    assert.equal(fs.existsSync(resAutoErr.backup.archivePath), true);
+    assert.equal(resAutoErr.cloud.ok, false);
+    assert.ok(resAutoErr.warnings.some((w) => /simulated oauth expired/.test(w)));
+
+    const lastLog = JSON.parse(fs.readFileSync(resAutoErr.logPath, 'utf8').trim().split(/\r?\n/).pop());
+    assert.equal(lastLog.cloud.ok, false);
+    assert.equal(lastLog.backup.archiveName, resAutoErr.backup.archiveName);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

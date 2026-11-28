@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { ensureStore, getDataDir, getDeviceId } from '../lib/store.mjs';
 
-const BACKUP_FILE_RE = /^agy-memory-backup-(\d{8}-\d{6})-(.+)\.tar\.gz$/;
+export const BACKUP_FILE_RE = /^agy-memory-(backup|slim)-(\d{8}-\d{6})-(.+)\.tar\.gz$/;
 
 function formatBackupStamp(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
@@ -20,7 +20,7 @@ function formatBackupStamp(date = new Date()) {
 /**
  * 将整个记忆账本打包为 .tar.gz 冷备份，落盘至指定目录并按 keep 份数轮转清理。
  * 通过 os.tmpdir() 纯 ASCII 临时文件避开 Windows 中文输出路径与跨盘符 rename 问题。
- * @param {{ dataDir?: string, dest: string, keep?: number, now?: Date }} opts
+ * @param {{ dataDir?: string, dest: string, keep?: number, slim?: boolean, now?: Date }} opts
  */
 export function backupLedger(opts = {}) {
   const dataDir = opts.dataDir ? path.resolve(opts.dataDir) : getDataDir();
@@ -30,25 +30,35 @@ export function backupLedger(opts = {}) {
   }
   const destDir = path.resolve(dest);
   const keep = Number(opts.keep) >= 1 ? Math.floor(Number(opts.keep)) : 14;
+  const slim = Boolean(opts.slim);
 
   ensureStore(dataDir);
   const deviceId = getDeviceId(dataDir);
   fs.mkdirSync(destDir, { recursive: true });
 
   const stamp = formatBackupStamp(opts.now ? new Date(opts.now) : new Date());
-  const archiveName = `agy-memory-backup-${stamp}-${deviceId}.tar.gz`;
+  const prefix = slim ? 'agy-memory-slim' : 'agy-memory-backup';
+  const archiveName = `${prefix}-${stamp}-${deviceId}.tar.gz`;
   const archivePath = path.join(destDir, archiveName);
   const tmpTar = path.join(
     os.tmpdir(),
     `agy-backup-${process.pid}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.tar.gz`
   );
 
-  try {
-    const tarRes = spawnSync(
-      'tar',
-      ['-czf', tmpTar, '--exclude=.agy-memory.lock', '--exclude=*.tmp', '-C', dataDir, '.'],
-      { encoding: 'utf8' }
+  const excludes = ['--exclude=.agy-memory.lock', '--exclude=*.tmp'];
+  if (slim) {
+    excludes.push(
+      '--exclude=.git',
+      '--exclude=backup.log',
+      '--exclude=state.json',
+      '--exclude=sessions.jsonl'
     );
+  }
+
+  try {
+    const tarRes = spawnSync('tar', ['-czf', tmpTar, ...excludes, '-C', dataDir, '.'], {
+      encoding: 'utf8',
+    });
     if (tarRes.status !== 0) {
       const msg = (tarRes.stderr || tarRes.stdout || '').trim() || `exit ${tarRes.status}`;
       throw new Error(`tar 打包失败：${msg}`);
@@ -80,6 +90,7 @@ export function backupLedger(opts = {}) {
 
   return {
     ok: true,
+    slim,
     dataDir,
     destDir,
     archiveName,
@@ -110,8 +121,9 @@ export function listBackups(opts = {}) {
       return {
         name: d.name,
         path: fullPath,
-        stamp: m ? m[1] : '',
-        deviceId: m ? m[2] : '',
+        kind: m ? m[1] : 'backup',
+        stamp: m ? m[2] : '',
+        deviceId: m ? m[3] : '',
         sizeBytes: stat.size,
         mtimeMs: stat.mtimeMs,
       };
@@ -175,25 +187,43 @@ export function restoreLedger(opts = {}) {
 
 /**
  * 生成供用户手动复制执行的定时冷备份系统命令（绝不自动修改系统计划任务）。
- * @param {{ dest: string, dataDir?: string, time?: string, keep?: number }} opts
+ * @param {{
+ *   dest: string,
+ *   dataDir?: string,
+ *   time?: string,
+ *   keep?: number,
+ *   rcloneRemote?: string,
+ *   cloudKeepFull?: number,
+ *   cloudKeepSlim?: number
+ * }} opts
  */
 export function buildScheduleHint(opts = {}) {
   const destDir = path.resolve(String(opts.dest || '').trim() || path.join(os.homedir(), 'agy-memory-backups'));
   const dataDir = opts.dataDir ? path.resolve(opts.dataDir) : getDataDir();
   const time = /^\d{2}:\d{2}$/.test(String(opts.time || '')) ? String(opts.time) : '22:00';
   const keep = Number(opts.keep) >= 1 ? Math.floor(Number(opts.keep)) : 14;
+  const rcloneRemote = String(opts.rcloneRemote || '').trim();
+  const cloudKeepFull = Number(opts.cloudKeepFull) >= 1 ? Math.floor(Number(opts.cloudKeepFull)) : 30;
+  const cloudKeepSlim = Number(opts.cloudKeepSlim) >= 1 ? Math.floor(Number(opts.cloudKeepSlim)) : 7;
   const scriptPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'auto-backup.mjs');
+
+  const winCloudFlags = rcloneRemote
+    ? ` --rclone-remote \\"${rcloneRemote}\\" --cloud-keep-full ${cloudKeepFull} --cloud-keep-slim ${cloudKeepSlim}`
+    : '';
+  const unixCloudFlags = rcloneRemote
+    ? ` --rclone-remote "${rcloneRemote}" --cloud-keep-full ${cloudKeepFull} --cloud-keep-slim ${cloudKeepSlim}`
+    : '';
 
   const windowsSchtasks =
     `schtasks /Create /TN "AGY-Memory-AutoBackup" /SC DAILY /ST ${time} /F /TR ` +
-    `"\\"${process.execPath}\\" \\"${scriptPath}\\" --data-dir \\"${dataDir}\\" --dest \\"${destDir}\\" --keep ${keep}"`;
+    `"\\"${process.execPath}\\" \\"${scriptPath}\\" --data-dir \\"${dataDir}\\" --dest \\"${destDir}\\" --keep ${keep}${winCloudFlags}"`;
 
   const [hh, mm] = time.split(':');
   const unixCron =
     `${Number(mm)} ${Number(hh)} * * * "${process.execPath}" "${scriptPath}" ` +
-    `--data-dir "${dataDir}" --dest "${destDir}" --keep ${keep}`;
+    `--data-dir "${dataDir}" --dest "${destDir}" --keep ${keep}${unixCloudFlags}`;
 
-  return { windowsSchtasks, unixCron, destDir, dataDir, time, keep };
+  return { windowsSchtasks, unixCron, destDir, dataDir, time, keep, rcloneRemote };
 }
 
 function parseCliArgs(argv) {
@@ -208,7 +238,11 @@ function parseCliArgs(argv) {
     else if (a === '--target' && argv[i + 1]) flags.targetDir = argv[++i];
     else if (a === '--keep' && argv[i + 1]) flags.keep = Number(argv[++i]);
     else if (a === '--time' && argv[i + 1]) flags.time = argv[++i];
+    else if (a === '--slim') flags.slim = true;
     else if (a === '--force') flags.force = true;
+    else if (a === '--rclone-remote' && argv[i + 1]) flags.rcloneRemote = argv[++i];
+    else if (a === '--cloud-keep-full' && argv[i + 1]) flags.cloudKeepFull = Number(argv[++i]);
+    else if (a === '--cloud-keep-slim' && argv[i + 1]) flags.cloudKeepSlim = Number(argv[++i]);
     else if (!a.startsWith('--')) positionals.push(a);
   }
   return { cmd, positionals, flags };
@@ -223,6 +257,7 @@ if (isMain) {
         dataDir: flags.dataDir,
         dest: flags.dest,
         keep: flags.keep,
+        slim: flags.slim,
       });
       console.log(
         `冷备份已完成: ${res.archivePath} (${(res.sizeBytes / 1024).toFixed(1)} KB)｜当前保留 ${res.keptCount} 份` +
@@ -250,6 +285,9 @@ if (isMain) {
         dataDir: flags.dataDir,
         time: flags.time,
         keep: flags.keep,
+        rcloneRemote: flags.rcloneRemote,
+        cloudKeepFull: flags.cloudKeepFull,
+        cloudKeepSlim: flags.cloudKeepSlim,
       });
       console.log('### Windows 计划任务注册命令（手动复制到终端按需执行）\n' + hint.windowsSchtasks);
       console.log('\n### macOS / Linux crontab 示例\n' + hint.unixCron);
