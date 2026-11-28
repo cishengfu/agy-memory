@@ -1,12 +1,12 @@
 {
   "name": "agy-memory",
   "displayName": "随身哈基米 · AGY Memory",
-  "version": "0.2.0",
-  "description": "随身哈基米（AGY Memory）：Antigravity 跨工作区轻量长期记忆插件，通过 SessionStart 极薄路标注入、PreInvocation /compact 自动重注、Stop 毫秒级会话索引与 4 个极简 MCP 工具（含零 LLM 清醒梦体检 memory_audit），连续记住跨项目经验、决定与协作偏好，同时严格分区防串台。",
+  "version": "0.3.0",
+  "description": "随身哈基米（AGY Memory）：Antigravity 跨工作区轻量长期记忆插件，通过 SessionStart 极薄路标注入、PreInvocation 压缩防失忆重注、Stop 毫秒级会话索引与 5 个极简 MCP 工具（新增跨区主题双链 memory_topic 与 1 跳联想 recall、零 LLM 清醒梦体检 memory_audit），连续记住跨项目经验、决定与协作偏好，同时严格分区防串台。",
   "suggestedPrompts": [
     "帮我查一下我们在其他工作区踩过的相关坑和拍板记录",
+    "把多个项目共用的避坑经验用 memory_topic 整理成跨区主题页并用 [[双链]] 连起来",
     "把刚才定下的长期偏好或项目进度记到跨工作区记忆里",
-    "帮我用 memory_audit 给当前跨工作区记忆做一次清醒梦体检",
-    "把某条过时或不再需要记住的记忆标为别再提"
+    "帮我用 memory_audit 给当前跨工作区记忆做一次清醒梦体检"
   ]
 }

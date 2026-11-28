@@ -1,51 +1,13 @@
 import { evaluatePreInvocation } from '../lib/compact.mjs';
 import { ensureStore, getDataDir } from '../lib/store.mjs';
-
-/**
- * 从 stdin 安全读取全部文本。
- * @returns {Promise<string>}
- */
-async function readStdinSafe() {
-  return new Promise((resolve) => {
-    let data = '';
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(data);
-    };
-
-    const timer = setTimeout(finish, 1200);
-    timer.unref();
-
-    try {
-      process.stdin.setEncoding('utf8');
-      process.stdin.on('data', (chunk) => {
-        data += chunk;
-      });
-      process.stdin.on('end', finish);
-      process.stdin.on('error', finish);
-    } catch {
-      finish();
-    }
-  });
-}
+import { finishHook, readHookStdin } from '../lib/hook-io.mjs';
 
 async function main() {
   try {
-    const raw = await readStdinSafe();
-    let payload = {};
-    if (raw && raw.trim()) {
-      try {
-        payload = JSON.parse(raw);
-      } catch {
-        payload = {};
-      }
-    }
+    const payload = await readHookStdin(1200);
 
     if (!payload.conversationId) {
-      process.stdout.write('{}');
+      finishHook({});
       return;
     }
 
@@ -54,23 +16,21 @@ async function main() {
 
     const decision = evaluatePreInvocation(dataDir, payload);
     if (decision.shouldReinject && decision.contextText) {
-      process.stdout.write(
-        JSON.stringify({
-          injectSteps: [
-            {
-              systemMessage: {
-                systemMessage: decision.contextText,
-              },
+      finishHook({
+        injectSteps: [
+          {
+            systemMessage: {
+              systemMessage: decision.contextText,
             },
-          ],
-        })
-      );
+          },
+        ],
+      });
     } else {
-      process.stdout.write('{}');
+      finishHook({});
     }
   } catch (err) {
     process.stderr.write(`[agy-memory:PreInvocation] ${err?.message || err}\n`);
-    process.stdout.write('{}');
+    finishHook({});
   }
 }
 

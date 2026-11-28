@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import fs from 'node:fs';
 import readline from 'node:readline';
 import {
   addMemory,
@@ -10,11 +11,21 @@ import {
 } from '../lib/store.mjs';
 import { recallMemories } from '../lib/recall.mjs';
 import { auditMemories } from '../lib/audit.mjs';
+import { listTopics, readTopic, writeTopic } from '../lib/topics.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
+
+const PKG_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    return pkg.version || '0.3.0';
+  } catch {
+    return '0.3.0';
+  }
+})();
 
 const SERVER_INFO = {
   name: 'agy-memory',
-  version: '0.2.0',
+  version: PKG_VERSION,
 };
 
 const TOOLS = [
@@ -68,7 +79,7 @@ const TOOLS = [
   {
     name: 'memory_recall',
     description:
-      '按关键词、工作区或 conversationId 检索跨工作区长期记忆、项目地图、偏好与会话索引；传 conversationId 可抽取历史会话原话证据。',
+      '按关键词、工作区或 conversationId 检索跨工作区长期记忆、跨区主题页（含 1 跳 [[双链]] 自动展开）、项目地图、偏好与会话索引；传 conversationId 可抽取历史会话原话证据。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -145,6 +156,49 @@ const TOOLS = [
           description: 'supersedes 更正链深度告警阈值，默认 3。',
         },
       },
+    },
+  },
+  {
+    name: 'memory_topic',
+    description:
+      '管理跨工作区常青主题页（~/.agy-memory/topics/*.md），支持 [[双链]] 互连：read（读取主题与关联记忆/双链）、write（新建或原地更新/追加，replace 前自动留 .bak）、list（列出全部主题路标）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['read', 'write', 'list'],
+          description: '操作类型：read / write / list。',
+        },
+        name: {
+          type: 'string',
+          description: '主题名称或别名（read / write 时必填）。',
+        },
+        content: {
+          type: 'string',
+          description: '主题正文 Markdown（write 时必填，建议要点附来源标注如「（来源:[工作区]）」并用 [[主题名]] 互连）。',
+        },
+        mode: {
+          type: 'string',
+          enum: ['replace', 'append'],
+          description: '仅 write 时使用：replace（默认，覆盖前自动留 .bak）或 append（追加段落）。',
+        },
+        aliases: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选主题别名数组。',
+        },
+        workspaces: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选关联工作区短名数组。',
+        },
+        pin: {
+          type: 'boolean',
+          description: '是否置顶到开场主题路标。',
+        },
+      },
+      required: ['action'],
     },
   },
 ];
@@ -273,6 +327,79 @@ function handleToolCall(name, args = {}) {
       maxChainLength: args.maxChainLength,
     });
     return textResult(report.markdown);
+  }
+
+  if (name === 'memory_topic') {
+    const action = args.action;
+    if (action === 'list') {
+      const { topics } = listTopics(dataDir);
+      if (topics.length === 0) {
+        return textResult('当前暂无跨区主题页，可通过 action="write" 新建。');
+      }
+      const lines = topics.map((t) => {
+        const aliasStr = t.aliases.length > 0 ? ` [别名:${t.aliases.join('/')}]` : '';
+        const wsStr = t.workspaces.length > 0 ? ` [来源:${t.workspaces.join(',')}]` : '';
+        const pinMark = t.pin ? '📌' : '';
+        return `- ${pinMark}[[${t.title}]]${aliasStr}${wsStr}（更新:${t.updated || '未知'}｜入链:${t.inLinks.length}｜出链:${t.outLinks.length}）`;
+      });
+      return textResult(`### 跨区主题路标 (${topics.length})\n${lines.join('\n')}`);
+    }
+
+    if (action === 'read') {
+      const res = readTopic(dataDir, args.name);
+      if (!res.found) {
+        return textResult(`未找到主题页：${args.name || ''}`);
+      }
+      const t = res.topic;
+      const metaParts = [];
+      if (t.aliases.length > 0) metaParts.push(`别名:${t.aliases.join('/')}`);
+      if (t.workspaces.length > 0) metaParts.push(`来源:${t.workspaces.join(',')}`);
+      if (t.updated) metaParts.push(`更新:${t.updated}`);
+      const parts = [
+        `### [[${t.title}]]${metaParts.length ? `（${metaParts.join('｜')}）` : ''}`,
+        t.body || '（暂无正文）',
+      ];
+      if (res.resolvedOutLinks.length > 0) {
+        parts.push(
+          '#### 出链\n' +
+            res.resolvedOutLinks
+              .map((l) => `- [[${l.title}]]${l.exists ? '' : '（⚠️ 断链/尚未建页）'}`)
+              .join('\n')
+        );
+      }
+      if (res.inLinks.length > 0) {
+        parts.push('#### 入链\n' + res.inLinks.map((l) => `- [[${l.title}]]`).join('\n'));
+      }
+      if (res.relatedMemories.length > 0) {
+        parts.push(
+          '#### 标签关联记忆\n' +
+            res.relatedMemories
+              .map((m) => `- [${m.workspace}][${m.category}] ${m.summary} (id:${m.id})`)
+              .join('\n')
+        );
+      }
+      return textResult(parts.join('\n\n'));
+    }
+
+    if (action === 'write') {
+      const res = writeTopic(dataDir, {
+        name: args.name,
+        content: args.content,
+        mode: args.mode,
+        aliases: args.aliases,
+        workspaces: args.workspaces,
+        pin: args.pin,
+      });
+      const outText =
+        res.outLinks.length > 0
+          ? `；识别到出链：${res.outLinks.map((l) => `[[${l.raw}]]`).join(' ')}`
+          : '';
+      return textResult(
+        `已${res.action === 'updated' ? `更新(${res.mode})` : '新建'}跨区主题页 [[${res.title}]] (slug:${res.slug})${outText}`
+      );
+    }
+
+    return textResult(`不支持的 action：${action}`, true);
   }
 
   return textResult(`未知工具：${name}`, true);

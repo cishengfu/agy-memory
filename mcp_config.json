@@ -17,6 +17,9 @@
         },
         "memory_audit": {
           "eager": true
+        },
+        "memory_topic": {
+          "eager": true
         }
       }
     }

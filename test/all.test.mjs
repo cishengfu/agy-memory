@@ -16,19 +16,24 @@ import {
   readProjects,
   readSessions,
   readState,
+  sanitizeUserSnippet,
   updateConvGuard,
   upsertPreference,
   upsertProject,
   upsertSession,
+  writeState,
 } from '../lib/store.mjs';
 import {
   buildCompactReinjectContext,
   buildSessionStartContext,
   formatProjectRoadmapLines,
+  formatTopicRoadmapLines,
 } from '../lib/inject.mjs';
 import { recallMemories } from '../lib/recall.mjs';
 import { evaluatePreInvocation, readTranscriptTailCompactMarker } from '../lib/compact.mjs';
 import { auditMemories } from '../lib/audit.mjs';
+import { clipBlockSafe, clipSafe, slugifyTopicName } from '../lib/text.mjs';
+import { extractWikiLinks, listTopics, readTopic, writeTopic } from '../lib/topics.mjs';
 import { installPlugin } from '../scripts/install.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,6 +53,8 @@ test('store: ensureStore 幂等不覆盖已有数据', () => {
     assert.equal(fs.existsSync(path.join(dir, 'projects.md')), true);
     assert.equal(fs.existsSync(path.join(dir, 'memories.jsonl')), true);
     assert.equal(fs.existsSync(path.join(dir, 'sessions.jsonl')), true);
+    const gitignoreText = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
+    assert.match(gitignoreText, /\.agy-memory\.lock\//);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -92,7 +99,7 @@ test('store: addMemory + supersedes 替代隐藏 + forgetMemory 精确遗忘/防
     assert.equal(ambig.candidates.length, 2);
 
     // 精确 ID 前缀遗忘 + undo 恢复
-    const forgot = forgetMemory(dir, { id: r3.record.id.slice(0, 14), reason: '不再使用' });
+    const forgot = forgetMemory(dir, { id: r3.record.id.slice(0, 18), reason: '不再使用' });
     assert.equal(forgot.ok, true);
     assert.equal(forgot.record.forgotten, true);
     assert.equal(
@@ -433,7 +440,7 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
     const list = await rpc(2, 'tools/list');
     assert.deepEqual(
       list.result.tools.map((t) => t.name),
-      ['memory_remember', 'memory_recall', 'memory_forget', 'memory_audit']
+      ['memory_remember', 'memory_recall', 'memory_forget', 'memory_audit', 'memory_topic']
     );
 
     const remPref = await rpc(3, 'tools/call', {
@@ -492,9 +499,35 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
     assert.match(auditCall.result.content[0].text, /AGY-Memory 零 LLM 清醒梦体检/);
     assert.match(auditCall.result.content[0].text, /账本总览/);
 
+    const topicWrite = await rpc(11, 'tools/call', {
+      name: 'memory_topic',
+      arguments: {
+        action: 'write',
+        name: 'Windows 打包避坑',
+        aliases: ['Win打包'],
+        workspaces: ['my-workspace'],
+        pin: true,
+        content: '路径避免空格，与 [[签名规范]] 配合使用（来源:[my-workspace]）。',
+      },
+    });
+    assert.match(topicWrite.result.content[0].text, /Windows 打包避坑/);
+
+    const topicList = await rpc(12, 'tools/call', {
+      name: 'memory_topic',
+      arguments: { action: 'list' },
+    });
+    assert.match(topicList.result.content[0].text, /\[\[Windows 打包避坑\]\]/);
+
+    const topicRead = await rpc(13, 'tools/call', {
+      name: 'memory_topic',
+      arguments: { action: 'read', name: 'Win打包' },
+    });
+    assert.match(topicRead.result.content[0].text, /路径避免空格/);
+    assert.match(topicRead.result.content[0].text, /\[\[签名规范\]\]/);
+
     child.stdin.end();
     await new Promise((resolve) => child.on('exit', resolve));
-    assert.equal(responses.length, 10);
+    assert.equal(responses.length, 13);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -519,6 +552,7 @@ test('install.mjs 端到端: 生成完整插件包且二次安装不覆盖用户
     assert.equal(mcpCfg.mcpServers['agy-memory'].env.AGY_MEMORY_HOME, dataDir);
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_recall.eager, true);
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_audit.eager, true);
+    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_topic.eager, true);
 
     const hooksCfg = JSON.parse(fs.readFileSync(path.join(res1.targetDir, 'hooks.json'), 'utf8'));
     assert.ok(Array.isArray(hooksCfg['agy-memory'].PreInvocation));
@@ -834,6 +868,323 @@ test('state.json V2: 兼容无 convGuard 的 V1 状态并在超过 50 个会话�
     assert.equal(keys.length, 50);
     assert.equal(Boolean(nextState.convGuard['conv-55']), true);
     assert.equal(Boolean(nextState.convGuard['conv-1']), false);
+
+    // 保留未知顶层扩展字段
+    writeState(dir, {
+      ...nextState,
+      customField: { version: 99, tag: 'keep-me' },
+    });
+    updateConvGuard(dir, 'conv-55', { lastStepCount: 99 });
+    const afterUnknown = readState(dir);
+    assert.deepEqual(afterUnknown.customField, { version: 99, tag: 'keep-me' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P0-1 并发写: 8 个子进程并发各 addMemory 5 次，40 条零丢失', async () => {
+  const dir = makeTempDir('agy-concurrent-test-');
+  try {
+    ensureStore(dir);
+    const storeUrl = new URL('../lib/store.mjs', import.meta.url).href;
+    const code = `import { addMemory } from '${storeUrl}'; const d = process.argv[1]; const tag = process.argv[2]; for (let i = 0; i < 5; i++) { addMemory(d, { workspace: 'conc', summary: '并发-' + tag + '-' + i }); }`;
+    const runWorker = (tag) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ['--input-type=module', '-e', code, dir, String(tag)], {
+          stdio: ['ignore', 'ignore', 'pipe'],
+        });
+        let errText = '';
+        child.stderr.on('data', (c) => {
+          errText += c;
+        });
+        child.on('exit', (exitCode) => {
+          if (exitCode !== 0) reject(new Error(errText || `worker ${tag} exited ${exitCode}`));
+          else resolve();
+        });
+      });
+
+    await Promise.all(Array.from({ length: 8 }, (_, idx) => runWorker(idx)));
+    const rows = getActiveMemories(dir);
+    assert.equal(rows.length, 40);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P0-2 钩子防挂死: 宿主写完 JSON 但不关闭 stdin，hook-pre-invocation 仍 <600ms 返回并自动退出', async () => {
+  const dir = makeTempDir('agy-hook-open-stdin-');
+  try {
+    ensureStore(dir);
+    const t0 = Date.now();
+    const res = await new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [path.join(REPO_ROOT, 'scripts', 'hook-pre-invocation.mjs')],
+        {
+          env: { ...process.env, AGY_MEMORY_HOME: dir },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        }
+      );
+      let stdout = '';
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (c) => {
+        stdout += c;
+      });
+      const killer = setTimeout(() => {
+        child.kill();
+        reject(new Error('Hook 进程未自行退出，超时挂起'));
+      }, 2500);
+      child.on('exit', (code) => {
+        clearTimeout(killer);
+        resolve({ code, stdout, elapsedMs: Date.now() - t0 });
+      });
+      // 写入完整 JSON 后故意不调 child.stdin.end()
+      child.stdin.write(
+        JSON.stringify({
+          conversationId: 'open-stdin-conv',
+          invocationNum: 2,
+          initialNumSteps: 12,
+          lastUserInput: '继续检查',
+        })
+      );
+    });
+
+    assert.equal(res.code, 0);
+    assert.deepEqual(JSON.parse(res.stdout), {});
+    assert.ok(res.elapsedMs < 600, `预期 <600ms 退出，实际 ${res.elapsedMs}ms`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P1 中文无空格召回与 Emoji 代理对安全截断', () => {
+  const dir = makeTempDir('agy-cjk-emoji-');
+  try {
+    ensureStore(dir);
+    addMemory(dir, {
+      workspace: 'alpha',
+      summary: 'Windows 打包路径不能包含空格否则命令失败',
+      tags: 'windows, 打包',
+    });
+
+    const hit1 = recallMemories(dir, { query: '打包空格', includeSessions: false });
+    const hit2 = recallMemories(dir, { query: 'Windows打包', includeSessions: false });
+    assert.match(hit1, /Windows 打包路径/);
+    assert.match(hit2, /Windows 打包路径/);
+
+    const emojiInput = '😀'.repeat(100);
+    const snip = sanitizeUserSnippet(emojiInput);
+    const clipped = clipSafe(emojiInput, 25);
+    const blockClipped = clipBlockSafe(emojiInput, 35);
+    const loneSurrogateRe = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+    assert.equal(loneSurrogateRe.test(snip), false);
+    assert.equal(loneSurrogateRe.test(clipped), false);
+    assert.equal(loneSurrogateRe.test(blockClipped), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('inject V2.1: 12 个 95 字工作区自适应全部保留，24 个超预算时提示剩余工作区且不硬截断', () => {
+  const dir = makeTempDir('agy-adaptive-12-');
+  try {
+    ensureStore(dir);
+    const longSummary =
+      '随身哈基米已升级至版本阶段包含开场单行路标投影与并发目录锁以及跨区主题双链检索支持和体检工具还有防失忆重注功能。'.repeat(2).slice(0, 90);
+    for (let i = 1; i <= 12; i++) {
+      upsertProject(dir, {
+        workspace: `工作区项目-${i}`,
+        summary: `${longSummary} 编号${i}`,
+      });
+    }
+
+    const ctx12 = buildSessionStartContext(dir, {
+      conversationId: 'conv-12',
+      workspacePaths: ['C:\\work\\工作区项目-1'],
+    });
+    assert.doesNotMatch(ctx12, /\.\.\.（已截断）/);
+    assert.match(ctx12, /\[本区:工作区项目-1\]/);
+    for (let i = 1; i <= 12; i++) {
+      assert.match(ctx12, new RegExp(`工作区项目-${i}\\]`));
+    }
+
+    // 扩容到 24 个工作区超出 1100 字符上限时，优雅提示另有 N 个工作区
+    for (let i = 13; i <= 24; i++) {
+      upsertProject(dir, {
+        workspace: `工作区项目-${i}`,
+        summary: `${longSummary} 编号${i}`,
+      });
+    }
+    const ctx24 = buildSessionStartContext(dir, {
+      conversationId: 'conv-24',
+      workspacePaths: ['C:\\work\\工作区项目-1'],
+    });
+    assert.doesNotMatch(ctx24, /\.\.\.（已截断）/);
+    assert.match(ctx24, /\[本区:工作区项目-1\]/);
+    assert.match(ctx24, /另有 \d+ 个工作区，按需调用 memory_recall 查看/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('topics V2.1: slug 安全映射、代码围栏忽略、别名合并、replace .bak 与 append 合并', () => {
+  const dir = makeTempDir('agy-topics-core-');
+  try {
+    ensureStore(dir);
+
+    assert.equal(slugifyTopicName('CON'), 'con-topic');
+    assert.equal(slugifyTopicName('NUL'), 'nul-topic');
+    assert.equal(slugifyTopicName('  A/B:C*D? '), 'a-b-c-d');
+
+    const links = extractWikiLinks(
+      '正文引用 [[签名规范|别名]] 与 [[节点#小节]]，忽略 `[[行内代码]]` 和\n```\n[[围栏代码块]]\n```'
+    );
+    assert.deepEqual(
+      links.map((l) => l.slug),
+      ['签名规范', '节点']
+    );
+
+    const w1 = writeTopic(dir, {
+      name: 'Android 重打包',
+      aliases: ['APK重打包'],
+      workspaces: ['old-game'],
+      pin: true,
+      content: '第一条：对齐 4 字节（来源:[old-game]），关联 [[签名规范]]。',
+    });
+    assert.equal(w1.action, 'added');
+
+    // 通过别名原地 replace 更新，应生成 .bak
+    const w2 = writeTopic(dir, {
+      name: 'APK重打包',
+      mode: 'replace',
+      workspaces: ['mobile-tools'],
+      content: '第二版：补充 zipalign 与 [[签名规范]]（来源:[old-game]）。',
+    });
+    assert.equal(w2.action, 'updated');
+    assert.equal(w2.slug, w1.slug);
+    assert.equal(fs.existsSync(`${w2.filePath}.bak`), true);
+
+    // append 追加
+    writeTopic(dir, {
+      name: 'Android 重打包',
+      mode: 'append',
+      content: '第三条：注意 targetSdk（来源:[old-game]）。',
+    });
+    const r = readTopic(dir, 'Android 重打包');
+    assert.equal(r.found, true);
+    assert.match(r.topic.body, /补充 zipalign/);
+    assert.match(r.topic.body, /注意 targetSdk/);
+    assert.deepEqual(r.topic.workspaces, ['old-game', 'mobile-tools']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('recall V2.1: 命中主题自动 1 跳 [[双链]] 展开、防循环、不越界 2 跳且关联 tags 记忆', () => {
+  const dir = makeTempDir('agy-recall-1hop-');
+  try {
+    ensureStore(dir);
+    // A <-> B 互链，B -> C（2 跳外）
+    writeTopic(dir, {
+      name: '主题甲',
+      workspaces: ['ws-a'],
+      content: '核心概念 alpha，参考 [[主题乙]]（来源:[ws-a]）。',
+    });
+    writeTopic(dir, {
+      name: '主题乙',
+      workspaces: ['ws-b'],
+      content: '桥接概念 beta，反向指回 [[主题甲]]，并延伸 [[主题丙]]（来源:[ws-b]）。',
+    });
+    writeTopic(dir, {
+      name: '主题丙',
+      workspaces: ['ws-c'],
+      content: '远端两跳节点 gamma-secret（来源:[ws-c]）。',
+    });
+    addMemory(dir, {
+      workspace: 'ws-a',
+      summary: '记忆条关联主题甲',
+      tags: ['主题甲'],
+    });
+
+    const out = recallMemories(dir, { query: 'alpha', includeSessions: false });
+    assert.match(out, /跨区主题页匹配/);
+    assert.match(out, /\[\[主题甲\]\]/);
+    assert.match(out, /1 跳关联主题/);
+    assert.match(out, /\[\[主题乙\]\]/);
+    assert.doesNotMatch(out, /gamma-secret/);
+
+    // 查记忆也通过 tag 自动 1 跳展开主题甲
+    const outFromMem = recallMemories(dir, { query: '记忆条关联主题甲', includeSessions: false });
+    assert.match(outFromMem, /\[\[主题甲\]\]/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('audit V2.1: 检出断链、孤儿页、超大页、别名冲突与缺来源标注且严格只读', () => {
+  const dir = makeTempDir('agy-audit-topics-');
+  try {
+    ensureStore(dir);
+    writeTopic(dir, {
+      name: '主题一',
+      aliases: ['共用别名'],
+      workspaces: ['ws-1'],
+      pin: true,
+      content: '引用不存在的 [[失踪目标]]（来源:[ws-1]）。',
+    });
+    writeTopic(dir, {
+      name: '主题二',
+      aliases: ['共用别名'],
+      content: '我是孤儿且缺来源标注的超大正文。' + 'x'.repeat(4050),
+    });
+
+    const t1Path = path.join(dir, 'topics', '主题一.md');
+    const t2Path = path.join(dir, 'topics', '主题二.md');
+    const before1 = fs.readFileSync(t1Path, 'utf8');
+    const before2 = fs.readFileSync(t2Path, 'utf8');
+
+    const report = auditMemories(dir);
+    assert.equal(report.summary.topicCount, 2);
+    assert.equal(report.summary.brokenLinkCount, 1);
+    assert.equal(report.summary.orphanTopicCount, 1);
+    assert.equal(report.summary.oversizedTopicCount, 1);
+    assert.equal(report.summary.aliasConflictCount, 1);
+    assert.equal(report.summary.missingSourceTopicCount, 1);
+    assert.match(report.markdown, /断链/);
+    assert.match(report.markdown, /孤儿页/);
+    assert.match(report.markdown, /超大页/);
+    assert.match(report.markdown, /别名冲突/);
+    assert.match(report.markdown, /缺来源标注/);
+
+    // 严格只读
+    assert.equal(fs.readFileSync(t1Path, 'utf8'), before1);
+    assert.equal(fs.readFileSync(t2Path, 'utf8'), before2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('inject V2.1: 开场主题路标严守无结论红线且无主题时零占用', () => {
+  const dir = makeTempDir('agy-topic-roadmap-');
+  try {
+    ensureStore(dir);
+    assert.equal(formatTopicRoadmapLines(dir), '');
+
+    writeTopic(dir, {
+      name: '开源合规清单',
+      aliases: ['合规'],
+      workspaces: ['game-opt'],
+      pin: true,
+      content: '绝对不能泄露的正文具体结论：不要上传原版APK密钥ABCDEF。（来源:[game-opt]）',
+    });
+
+    const ctx = buildSessionStartContext(dir, {
+      conversationId: 'c-topic-roadmap',
+      workspacePaths: ['C:\\work\\game-opt'],
+    });
+    assert.match(ctx, /跨区主题路标/);
+    assert.match(ctx, /\[\[开源合规清单\]\]/);
+    assert.doesNotMatch(ctx, /不要上传原版APK密钥ABCDEF/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

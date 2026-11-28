@@ -108,6 +108,7 @@ export function installPlugin(opts = {}) {
           memory_recall: { eager: true },
           memory_forget: { eager: true },
           memory_audit: { eager: true },
+          memory_topic: { eager: true },
         },
       },
     },

@@ -5,19 +5,21 @@
 
 ## 核心特性
 
-1. **三份纯文本账本（默认位于 `~/.agy-memory/`，与插件代码物理隔离，V2 全程向后兼容）**
+1. **纯文本账本与跨区主题库（默认位于 `~/.agy-memory/`，与插件代码物理隔离，V2 全程向后兼容且带多进程并发目录锁）**
    - `preferences.md`：长期稳定的沟通与协作偏好；
    - `projects.md`：跨工作区项目地图（每个工作区保留简洁一节，原地更新不膨胀）；
    - `memories.jsonl`：跨区沉淀下来的决定、经验与踩坑（支持 `supersedes` 更正旧认识，支持软遗忘 `forgotten` 与恢复）；
+   - `topics/*.md`：跨工作区常青主题页（支持 `aliases`/`workspaces`/`pin` 元信息与 `[[双链]]` 互连）；
    - `sessions.jsonl`：由 `Stop` Hook 自动维护的最近 100 次跨区会话索引（原话证据按需直接读取 Antigravity 原生 `transcript.jsonl`，不重复抄日记）。
-2. **`SessionStart` 极薄路标注入（严控 ≤ 3200 字符）**：新会话启动时只注入一次，项目地图自动投影为**单行路标**（当前工作区置顶，细节留待 `memory_recall` 按需提取），避免截断并保护 KV-Cache 前缀缓存；每条跨区内容强标 `[本区]` / `[其他工作区]` 防串台红线。
-3. **`PreInvocation` `/compact` 自动防失忆重注**：平时零注入，仅在检测到 `/compact` 指令、步数回落或 `transcript.jsonl` 压缩事件时触发一次 ≤ 1800 字符的更薄重注，带同点防重复护栏。
+2. **`SessionStart` 极薄路标注入（严控 ≤ 3200 字符）**：新会话启动时只注入一次，项目地图自适应单行路标（当前工作区置顶、超预算时动态收缩摘要并提示余量），跨区主题页仅注无结论路标（最多 6 条），避免截断并保护 KV-Cache 前缀缓存；每条跨区内容强标 `[本区]` / `[其他工作区]` / `来源` 防串台红线。
+3. **`PreInvocation` 上下文压缩自动防失忆重注**：平时零注入，已实现 `/compact` 指令、步数回落与尾部压缩标记三路检测与防重复护栏（待真机 `/compact` 样本进一步校准，支持设置 `AGY_MEMORY_DEBUG=1` 记录 `~/.agy-memory/debug.log` 观测日志）。
 4. **`Stop` 毫秒级会话索引**：每轮结束同步更新元数据索引，零上下文占用。
-5. **4 个极简本地 Stdio MCP 工具**：
+5. **5 个极简本地 Stdio MCP 工具**：
    - `memory_remember`：写入 `memory` / `project` / `preference`（支持 `supersedes`）；
-   - `memory_recall`：按关键词、工作区或 `conversationId` 检索记忆并可拉取历史会话原话证据；
+   - `memory_recall`：按关键词（支持中文无空格 2-gram 重叠）、工作区或 `conversationId` 检索记忆，支持跨区主题页检索与 **1 跳 `[[双链]]` 自动展开**，并可拉取历史会话原话证据；
    - `memory_forget`：标记「别再提」或恢复遗忘（多命中时返回候选列表防止误删）；
-   - `memory_audit`：零 LLM 确定性「清醒梦」体检（严格只读），检查预算截断风险、陈旧项目、高相似重复候选与 `supersedes` 链健康度。
+   - `memory_topic`：管理跨区主题页（`read` / `write` / `list`，`replace` 前自动留单份 `.bak`）；
+   - `memory_audit`：零 LLM 确定性「清醒梦」体检（严格只读），检查预算截断风险、陈旧项目、高相似重复候选、`supersedes` 链及主题断链/孤儿页/别名冲突。
 6. **首次会话主动引导（仅一次）**：全新安装后的第一个会话中，会自动向助手注入一次简短引导，主动告知你 `~/.agy-memory/` 独立账本位置以及跨设备同步/备份建议（若你有更顺手的方案，直接对话即可按你的习惯定制）。
 
 ## 环境要求
@@ -52,6 +54,6 @@ node scripts/install.mjs
 
 ## V2 演进路线
 
-- [x] **V2.0 防失忆与质量包**：开场极薄路标投影（治 `projects.md` 截断）、`PreInvocation` `/compact` 自动重注、零 LLM 清醒梦体检工具 `memory_audit`；
-- [ ] **V2.1 跨区多跳联想包**：轻量主题/实体关联页（`memory_topic`）与 `[[双链]]` 召回增强；
+- [x] **V2.0 防失忆与质量包**：开场单行路标投影、零 LLM 清醒梦体检工具 `memory_audit`、`PreInvocation` 压缩重注框架（已实现三路检测，待真机 `/compact` 样本校准，支持 `AGY_MEMORY_DEBUG=1`）；
+- [x] **V2.1 跨区多跳联想与加固包**：`topics/*.md` + `[[双链]]` 跨区主题页（`memory_topic`）、`memory_recall` 1 跳展开与中文无空格 2-gram 召回、多进程目录锁与防挂死 Hook IO、断链/孤儿/别名冲突体检；
 - [ ] **V2.2 可视化与多端同步包**：轻量 Sidecar 可视化记忆浏览与管理面板、多设备分片写入与外部定时冷备份脚本支持。
