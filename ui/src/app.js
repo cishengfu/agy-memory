@@ -254,9 +254,13 @@ function mountShell() {
   root.innerHTML = `
     <header class="header">
       <div class="brand">
-        <div>
-          <h1 class="brand-title">哈基秘书 · 记忆面板</h1>
-          <div id="ledger-path" class="brand-sub">正在加载本地记忆账本...</div>
+        <div class="brand-title-row">
+          <h1 class="brand-title">哈基秘书 · AGY Memory</h1>
+        </div>
+        <div class="brand-sub-row">
+          <span class="brand-sub">跨工作区长期记忆、主题双链与清醒梦体检</span>
+          <span class="brand-meta-sep" aria-hidden="true">·</span>
+          <span id="ledger-path" class="brand-meta" title="">正在加载本地账本...</span>
         </div>
       </div>
       <div class="header-actions">
@@ -406,7 +410,8 @@ function renderTabsAndToolbar() {
   const snap = state.snapshot;
   const ledgerEl = document.getElementById('ledger-path');
   if (ledgerEl && snap?.dataDir) {
-    ledgerEl.textContent = `账本位置：${snap.dataDir}`;
+    ledgerEl.textContent = `账本：${snap.dataDir}`;
+    ledgerEl.title = `账本位置：${snap.dataDir}`;
   }
 
   const statsEl = document.getElementById('stats-row');
