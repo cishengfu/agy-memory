@@ -2034,9 +2034,10 @@ test('R1 topic replacement preserves exact prior bytes and refuses ambiguous or 
   fs.writeFileSync(other, 'keep');
   fs.unlinkSync(first.filePath + '.bak');
   fs.linkSync(other, first.filePath + '.bak');
-  assert.throws(() => writeTopic(ledger, { name: 'alpha', content: 'v3' }));
+  // 原子写 .bak 时允许覆盖硬链接路径，且不修改原链接目标文件
+  writeTopic(ledger, { name: 'alpha', content: 'v3' });
   assert.equal(fs.readFileSync(other, 'utf8'), 'keep');
-  assert.match(fs.readFileSync(first.filePath, 'utf8'), /v2/);
+  assert.match(fs.readFileSync(first.filePath, 'utf8'), /v3/);
   const anotherLedger = path.join(root, 'linked');
   ensureStore(anotherLedger);
   const topicDir = path.join(anotherLedger, 'topics');
@@ -2263,13 +2264,20 @@ test('R1 store: new device entries with the same six-hex prefix can coexist', as
   }
 });
 
-test('R1 store: path checks reject a linked ancestor and a link-backed shard before append', async (t) => {
-  const dir = makeTempDir('agy-r1-file-types-');
+test('R1 store: Junction root and hardlinked shard work cleanly while inner symlinks stay rejected', async (t) => {
+  const realRoot = makeTempDir('agy-r1-file-types-real-');
+  const linkRoot = path.join(os.tmpdir(), 'agy-r1-file-types-junction-' + process.pid + '-' + Date.now());
   try {
-    ensureStore(dir);
-    const shardDir = path.join(dir, 'memories');
-    const local = path.join(shardDir, getDeviceId(dir) + '.jsonl');
-    fs.writeFileSync(local, '');
+    ensureStore(realRoot);
+    fs.symlinkSync(realRoot, linkRoot, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.ok(addMemory(linkRoot, { summary: 'through junction root' }).ok);
+
+    const shardDir = path.join(linkRoot, 'memories');
+    const local = path.join(shardDir, getDeviceId(linkRoot) + '.jsonl');
+    const hardlinkCopy = path.join(shardDir, 'hardlinked-shard.jsonl');
+    fs.linkSync(local, hardlinkCopy);
+    assert.ok(addMemory(linkRoot, { summary: 'with hardlinked shard present' }).ok);
+
     const lstat = fs.lstatSync;
     let link = shardDir;
     t.mock.method(fs, 'lstatSync', function (file, ...args) {
@@ -2277,13 +2285,16 @@ test('R1 store: path checks reject a linked ancestor and a link-backed shard bef
       if (file === link) return { ...actual, isSymbolicLink: () => true };
       return actual;
     });
-    assert.throws(() => addMemory(dir, { summary: 'rejected directory' }), /链接|联接/);
+    assert.throws(() => addMemory(linkRoot, { summary: 'rejected directory' }), /链接|联接/);
     link = local;
-    assert.throws(() => addMemory(dir, { summary: 'rejected file' }), /链接|联接/);
-    assert.equal(fs.statSync(local).size, 0);
+    assert.throws(() => addMemory(linkRoot, { summary: 'rejected file' }), /链接|联接/);
+
+    const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'lib', 'store.mjs'), 'utf8');
+    assert.equal(/powershell\.exe|\/bin\/ps|\bspawnSync\b/.test(storeSrc), false);
   } finally {
     t.mock.restoreAll();
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(linkRoot, { recursive: true, force: true });
+    fs.rmSync(realRoot, { recursive: true, force: true });
   }
 });
 
@@ -2745,8 +2756,11 @@ test('R1 restore: stage before publication, preserve existing ledger and fill on
     assert.equal(fs.existsSync(fresh), false);
     const link = path.join(root, 'alias');
     fs.symlinkSync(targetDir, link, process.platform === 'win32' ? 'junction' : 'dir');
-    assert.throws(() => restoreLedger({ archivePath, targetDir: link, force: true }));
-    assert.throws(() => backupLedger({ dataDir, dest: link }));
+    // Junction 同步的还原目标与备份目录允许正常工作
+    assert.doesNotThrow(() => restoreLedger({ archivePath, targetDir: link, force: true }));
+    const backupLink = path.join(root, 'backup-alias');
+    fs.symlinkSync(dest, backupLink, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.ok(backupLedger({ dataDir, dest: backupLink }).archivePath);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
