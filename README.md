@@ -92,3 +92,12 @@ node scripts/install.mjs
 - [x] **V2.1 跨区多跳联想与加固包**：`topics/*.md` + `[[双链]]` 跨区主题页（`memory_topic`）、`memory_recall` 1 跳展开与中文无空格 2-gram 召回、多进程目录锁与防挂死 Hook IO、断链/孤儿/别名冲突体检；
 - [x] **V2.2a 可视化记忆面板（MCP App）**：`ui/dashboard.html` 原生单文件面板（`aux_pane` + `global` 双入口，支持分工作区/关键词筛选、主题 `[[双链]]` 跳转、一键遗忘/恢复与清醒梦体检视图）；
 - [x] **V2.2b 多端分片同步与冷备份包**：按设备分片写入（`memories/<deviceId>.jsonl`）、追加式墓碑遗忘、`scripts/sync.mjs` 私有 Git 同步与 `scripts/backup.mjs` 定时冷备份/还原。
+
+## Antigravity 开源插件家族与联动
+
+- [`agy-ctx-guard`](https://github.com/cishengfu/agy-ctx-guard)：上下文保护与无缝续接守卫（自动检测并协同本项目提示记忆收口）
+- [`farsight`](https://github.com/cishengfu/farsight)：远视主义 · 小步快跑但先看终局的架构协作约束
+- [`agy-memory`](https://github.com/cishengfu/agy-memory)：哈基秘书 · 跨工作区长期记忆、跨区主题双链与清醒梦体检（**本项目**，与 `agy-scratchpad` 支持条件性双写与遗忘同步清理，向 `agy-pulse` 提供只读背景摘要）
+- [`agy-pocket`](https://github.com/cishengfu/agy-pocket)：随身哈基米 · U 盘端到端加密便携随身包与借机清痕还原（支持打包同步本记忆库等家族资产）
+- [`agy-scratchpad`](https://github.com/cishengfu/agy-scratchpad)：哈基随笔 · 零 Hook 侧边栏灵感暂存本与影子置顶小抄（与本项目通过 `linkedMemoryId` 联动防走歪并同步遗忘清理）
+- [`agy-pulse`](https://github.com/cishengfu/agy-pulse)：哈基信使 · 零 Token 主动情报巡检、永久侧边栏消息流与双模对话（直聊可只读参考本项目脱敏摘要）
