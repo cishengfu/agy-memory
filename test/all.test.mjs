@@ -29,6 +29,7 @@ import {
 import {
   buildCompactReinjectContext,
   buildSessionStartContext,
+  formatPreferenceRoadmapLines,
   formatProjectRoadmapLines,
   formatTopicRoadmapLines,
 } from '../lib/inject.mjs';
@@ -1890,5 +1891,72 @@ test('cloud.mjs + auto-backup.mjs 端到端模拟: 5TB 完整轮转 / 15GB 缩�
     assert.equal(lastLog.backup.archiveName, resAutoErr.backup.archiveName);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('inject V2.2: 8 条带长细节的偏好零截断、最新偏好置顶且 recall 仍保留完整细节', () => {
+  const dir = makeTempDir('agy-pref-roadmap-test-');
+  try {
+    ensureStore(dir);
+    const longDetail = '这是一段超过两百字的补充说明，用于验证开场注入剥离 detail 仅留 summary 主句。'.repeat(5);
+    for (let i = 1; i <= 8; i++) {
+      upsertPreference(dir, {
+        summary: `协作偏好规则-${i}：保持精简核心口径`,
+        detail: `${longDetail} 专属偏好细节-${i}`,
+      });
+    }
+
+    const roadmap = formatPreferenceRoadmapLines(readPreferences(dir));
+    const roadmapLines = roadmap.split('\n');
+    assert.equal(roadmapLines.length, 8);
+    assert.match(roadmapLines[0], /协作偏好规则-8/);
+
+    const ctx = buildSessionStartContext(dir, {
+      conversationId: 'conv-pref-8',
+      workspacePaths: ['C:\\work\\demo'],
+    });
+    assert.doesNotMatch(ctx, /\.\.\.（已截断）/);
+    assert.doesNotMatch(ctx, /专属偏好细节-/);
+    for (let i = 1; i <= 8; i++) {
+      assert.match(ctx, new RegExp(`协作偏好规则-${i}`));
+    }
+
+    const recalled = recallMemories(dir, { query: '专属偏好细节-4' });
+    assert.match(recalled, /专属偏好细节-4/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('inject V2.2: 25 条偏好超预算压测下保住最新偏好、严守预算且零硬截断', () => {
+  const dir = makeTempDir('agy-pref-overflow-test-');
+  try {
+    ensureStore(dir);
+    for (let i = 1; i <= 25; i++) {
+      upsertPreference(dir, {
+        summary: `超量偏好条目-${i}：在多工作区协作时遵守统一规范与安全底线要求`,
+        detail: `详细背景说明-${i}`.repeat(20),
+      });
+    }
+
+    const ctx = buildSessionStartContext(dir, {
+      conversationId: 'conv-pref-25',
+      workspacePaths: ['C:\\work\\demo'],
+    });
+    assert.ok(ctx.length > 0 && ctx.length <= 3200);
+    assert.doesNotMatch(ctx, /\.\.\.（已截断）/);
+    assert.match(ctx, /超量偏好条目-25/);
+    assert.match(ctx, /另有 \d+ 条偏好，按需调用 memory_recall 查看/);
+
+    const compactCtx = buildCompactReinjectContext(dir, {
+      conversationId: 'conv-pref-25',
+      workspacePaths: ['C:\\work\\demo'],
+    });
+    assert.ok(compactCtx.length > 0 && compactCtx.length <= 1800);
+    assert.doesNotMatch(compactCtx, /\.\.\.（已截断）/);
+    assert.match(compactCtx, /超量偏好条目-25/);
+    assert.match(compactCtx, /另有 \d+ 条偏好，按需调用 memory_recall 查看/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
