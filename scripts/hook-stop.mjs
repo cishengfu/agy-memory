@@ -1,3 +1,4 @@
+import { isConversationId, transcriptFile } from '../lib/transcript.mjs';
 import { ensureStore, getDataDir, upsertSession } from '../lib/store.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
 import { finishHook, readHookStdin } from '../lib/hook-io.mjs';
@@ -9,7 +10,7 @@ async function main() {
     const dataDir = getDataDir();
     ensureStore(dataDir);
 
-    if (payload.conversationId) {
+    if (isConversationId(payload.conversationId)) {
       const ws = detectWorkspace({
         workspacePaths: payload.workspacePaths,
         cwd: payload.cwd,
@@ -18,14 +19,14 @@ async function main() {
         conversationId: payload.conversationId,
         workspace: ws.name,
         workspacePath: ws.path,
-        transcriptPath: payload.transcriptPath || '',
+        transcriptPath: transcriptFile(payload.transcriptPath, undefined, payload.conversationId),
         lastUserInput: payload.lastUserInput || '',
       });
     }
 
     finishHook({});
-  } catch (err) {
-    process.stderr.write(`[agy-memory:Stop] ${err?.message || err}\n`);
+  } catch {
+    process.stderr.write(`[agy-memory:Stop] 处理失败\n`);
     finishHook({});
   }
 }

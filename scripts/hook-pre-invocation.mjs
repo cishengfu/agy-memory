@@ -28,8 +28,8 @@ async function main() {
     } else {
       finishHook({});
     }
-  } catch (err) {
-    process.stderr.write(`[agy-memory:PreInvocation] ${err?.message || err}\n`);
+  } catch {
+    process.stderr.write(`[agy-memory:PreInvocation] 处理失败\n`);
     finishHook({});
   }
 }

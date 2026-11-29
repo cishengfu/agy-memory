@@ -19,7 +19,7 @@
 1. **纯文本账本与跨区主题库（默认位于 `~/.agy-memory/`，与插件代码物理隔离，按设备分片 + 并发目录锁，100% 向后兼容老数据）**
    - `preferences.md`：长期稳定的沟通与协作偏好；
    - `projects.md`：跨工作区项目地图（每个工作区保留简洁一节，原地更新不膨胀）；
-   - `memories/<deviceId>.jsonl`（并自动合并读取老版 `memories.jsonl`）：按本机设备分片追加记录跨区决定、经验与踩坑，遗忘/恢复同样写入追加式墓碑事件，多设备 Git 同步零冲突；
+   - `memories/<deviceId>.jsonl`（并自动合并读取老版 `memories.jsonl`）：按本机设备分片追加记录跨区决定、经验与踩坑，遗忘/恢复同样写入追加式墓碑事件，Git 同步会检查本地分片记录，并在隔离副本中处理变基；
    - `topics/*.md`：跨工作区常青主题页（支持 `aliases`/`workspaces`/`pin` 元信息与 `[[双链]]` 互连）；
    - `sessions.jsonl` & `device.json` & `state.json`：均列入 `.gitignore`，仅本机保留，不参与多端同步。
 2. **`SessionStart` 极薄路标注入（严控 ≤ 3200 字符）**：新会话启动时只注入一次，项目地图自适应单行路标（当前工作区置顶、超预算时动态收缩摘要并提示余量），跨区主题页仅注无结论路标（最多 6 条），避免截断并保护 KV-Cache 前缀缓存；每条跨区内容强标 `[本区]` / `[其他工作区]` / `来源` 防串台红线。
@@ -64,10 +64,10 @@ node scripts/install.mjs
 - 插件源码仓与个人记忆数据严格分离：所有个人记忆都保存在 `~/.agy-memory/`，升级或重装插件**绝不会覆盖**任何已有记忆文件。
 - **多设备私有 Git 仓同步（`scripts/sync.mjs`）**：各设备只向自己的 `memories/<deviceId>.jsonl` 追加记忆与遗忘墓碑事件，本机专属的 `device.json` / `sessions.jsonl` / `state.json` 自动由 `.gitignore` 隔离：
   ```bash
-  # 1. 初始化并绑定你的私有 Git 仓库
+  # 1. 初始化并绑定私有 Git 仓库。认证使用 SSH 或 Git 凭据管理器
   node scripts/sync.mjs init <你的私有仓库URL>
 
-  # 2. 日常双向同步（本地提交 -> pull --rebase -> push；遇冲突安全中止并提示）
+  # 2. 日常双向同步（本地提交 -> 拉取 -> 在临时工作区变基 -> 核对分片并推送；冲突时保留活动账本）
   node scripts/sync.mjs sync
 
   # 3. 查看当前设备 ID、分片数与仓库状态
@@ -75,7 +75,7 @@ node scripts/install.mjs
   ```
 - **定时冷备份与云盘配额自适应同步（`scripts/backup.mjs` & `scripts/auto-backup.mjs`）**：适合定期把 `~/.agy-memory/` 打包落到移动硬盘或通过 `rclone` 无感自动上传云盘（支持 `--slim` 极简核心包及按云端总配额/剩余空间自动从完整包降级为缩减包）：
   ```bash
-  # 执行一次冷备份并保留最近 14 份（可选 --slim 生成剔除 .git 与本机日志的极简包）
+  # 按本机收据在同类归档中保留最近 14 份。完整包跳过 Git 元数据和诊断日志，--slim 另跳过会话和状态
   node scripts/backup.mjs backup --dest "<你的云盘或硬盘备份目录>" --keep 14
 
   # 查看已有备份 / 从归档演练还原到空目录

@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { redactFields, redactText } from '../lib/redact.mjs';
 import { fileURLToPath } from 'node:url';
 import {
   addMemory,
@@ -348,15 +349,16 @@ function sendError(id, code, message) {
 }
 
 function textResult(text, isError = false) {
-  const out = { content: [{ type: 'text', text: String(text) }] };
+  const out = { content: [{ type: 'text', text: redactText(text) }] };
   if (isError) out.isError = true;
   return out;
 }
 
 function appResult(text, structuredContent, isError = false) {
+  const safe = redactFields(structuredContent);
   const out = {
-    content: [{ type: 'text', text: String(text) }],
-    structuredContent,
+    content: [{ type: 'text', text: text === JSON.stringify(structuredContent) ? JSON.stringify(safe) : redactText(text) }],
+    structuredContent: safe,
   };
   if (isError) out.isError = true;
   return out;
@@ -368,6 +370,29 @@ function appResult(text, structuredContent, isError = false) {
  * @param {object} args
  */
 function handleToolCall(name, args = {}) {
+  const schema = TOOLS.find(tool => tool.name === name)?.inputSchema;
+  if (!schema) return textResult('未知工具', true);
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    return textResult('工具参数必须是对象', true);
+  }
+  for (const [key, rule] of Object.entries(schema.properties)) {
+    if (!Object.hasOwn(args, key)) {
+      if (schema.required?.includes(key)) return textResult(`缺少参数 ${key}`, true);
+      continue;
+    }
+    const value = args[key];
+    const valid = rule.type === 'array' ? Array.isArray(value) && value.every(v => typeof v === 'string') :
+      rule.type === 'integer' ? Number.isSafeInteger(value) : typeof value === rule.type;
+    if (!valid || (rule.enum && !rule.enum.includes(value))) return textResult(`参数无效 ${key}`, true);
+  }
+  if (name === 'memory_remember' || (name === 'memory_topic' && args.action === 'write')) {
+    if (Object.values(args).flat().some(v => typeof v === 'string' && v !== redactText(v))) {
+      return textResult('写入内容含可识别的凭据，请移除后重试', true);
+    }
+  } else if ((name === 'memory_forget' || name === 'memory_ui_forget') &&
+      typeof args.reason === 'string' && args.reason !== redactText(args.reason)) {
+    return textResult('写入内容含可识别的凭据，请移除后重试', true);
+  }
   const dataDir = getDataDir();
   ensureStore(dataDir);
 
@@ -447,9 +472,10 @@ function handleToolCall(name, args = {}) {
       const list = res.candidates
         .map((c) => `- ${c.id} [${c.workspace}] ${c.summary}`)
         .join('\n');
-      return textResult(
-        `关键词命中多条记录，为防止误删已取消执行；请指定具体 id 后重试：\n${list}`
-      );
+      const prompt = new Set(res.candidates.map(c => c.id)).size === 1
+        ? '不同历史记忆共用同一完整 ID，请核对原始分片。'
+        : '命中多条记录，请指定具体 id 后重试。';
+      return textResult(`为防止误删已取消执行。${prompt}\n${list}`);
     }
     if (res.undo) {
       return textResult(`已恢复记忆 ${res.record.id} [${res.record.workspace}]：${res.record.summary}`);
@@ -620,6 +646,27 @@ function handleToolCall(name, args = {}) {
   return textResult(`未知工具：${name}`, true);
 }
 
+// Only a fixed, reviewed message may cross the RPC boundary.
+const PUBLIC_TOOL_ERRORS = new Set([
+  '未找到要替代的旧记忆 ID',
+  '前缀命中多条旧记忆，请提供完整 ID',
+  '不同历史记录共用同一完整 ID，请先核对原始分片',
+  '请提供要处理的记忆 id 或 query 关键词',
+  '记忆摘要 summary 不能为空',
+  '偏好内容 summary 不能为空',
+  '项目地图更新 summary 不能为空',
+  '工作区名称或路径不能生成多段项目地图',
+  '主题页内容 content 不能为空',
+  '无效的主题写入模式',
+  '主题名无效，无法生成合法文件名',
+  '该名称匹配多个主题，请先使用唯一名称',
+  '记忆写入参数含可识别凭据，请先移除',
+  '主题内容含可识别的凭据，请移除后重试',
+  '获取记忆账本写锁超时，请稍后重试',
+  '会话索引含损坏行，保留原文件',
+  'state.json 格式异常，保留原文件',
+]);
+
 /**
  * 处理单条 JSON-RPC 请求或通知。
  * @param {object} msg
@@ -652,7 +699,7 @@ function handleMessage(msg) {
 
     if (method === 'tools/call') {
       const toolName = params?.name;
-      const toolArgs = params?.arguments || {};
+      const toolArgs = params && Object.hasOwn(params, 'arguments') ? params.arguments : {};
       const result = handleToolCall(toolName, toolArgs);
       return sendResult(id, result);
     }
@@ -678,7 +725,7 @@ function handleMessage(msg) {
     if (method === 'resources/read') {
       const uri = params?.uri;
       if (uri !== DASHBOARD_URI) {
-        return sendError(id, -32602, `未知资源 URI：${uri || ''}`);
+        return sendError(id, -32602, '未知资源 URI');
       }
       return sendResult(id, {
         contents: [
@@ -696,12 +743,15 @@ function handleMessage(msg) {
       });
     }
 
-    return sendError(id, -32601, `Method not found: ${method}`);
+    return sendError(id, -32601, 'Method not found');
   } catch (err) {
     if (method === 'tools/call') {
-      return sendResult(id, textResult(`执行失败：${err?.message || err}`, true));
+      const bizMsg = err instanceof Error && !err.code && PUBLIC_TOOL_ERRORS.has(err.message)
+        ? `执行失败：${err.message}`
+        : '执行失败，请检查账本及输入参数';
+      return sendResult(id, textResult(bizMsg, true));
     }
-    return sendError(id, -32603, err?.message || String(err));
+    return sendError(id, -32603, '内部读取失败');
   }
 }
 
@@ -717,6 +767,6 @@ rl.on('line', (line) => {
     const parsed = JSON.parse(trimmed);
     handleMessage(parsed);
   } catch (err) {
-    process.stderr.write(`[agy-memory:mcp] JSON 解析失败: ${err?.message || err}\n`);
+    process.stderr.write('[agy-memory:mcp] JSON 解析失败\n');
   }
 });

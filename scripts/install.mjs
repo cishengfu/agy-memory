@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { redactText } from '../lib/redact.mjs';
+import { checkedPath, ordinaryFile } from '../lib/fs-safe.mjs';
 import { atomicWriteFile, ensureStore } from '../lib/store.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,40 +19,36 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--target' && argv[i + 1]) {
-      targetDir = path.resolve(argv[++i]);
+      targetDir = checkedPath(argv[++i]);
     } else if (arg === '--data-dir' && argv[i + 1]) {
-      dataDir = path.resolve(argv[++i]);
+      dataDir = checkedPath(argv[++i]);
     }
   }
   return { targetDir, dataDir };
 }
 
-/**
- * 复制单个文件到目标路径（自动建目录）。
- * @param {string} src
- * @param {string} dst
- */
-function copyFileEnsure(src, dst) {
-  fs.mkdirSync(path.dirname(dst), { recursive: true });
-  fs.copyFileSync(src, dst);
+function overlaps(a, b) {
+  const rel = path.relative(a, b);
+  return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep));
 }
 
-/**
- * 递归复制目录。
- * @param {string} srcDir
- * @param {string} dstDir
- */
-function copyDirRecursive(srcDir, dstDir) {
-  fs.mkdirSync(dstDir, { recursive: true });
-  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-    const srcPath = path.join(srcDir, entry.name);
-    const dstPath = path.join(dstDir, entry.name);
-    if (entry.isDirectory()) {
-      copyDirRecursive(srcPath, dstPath);
-    } else {
-      copyFileEnsure(srcPath, dstPath);
+function collectInstallFiles() {
+  const files = ['plugin.json', 'README.md', 'rules/AGENTS.md'];
+  const visit = (rel) => {
+    const dir = checkedPath(REPO_ROOT, rel);
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const name = rel + '/' + entry.name;
+      if (entry.isDirectory()) visit(name);
+      else if (entry.isFile()) files.push(name);
+      else throw new Error('插件源目录含有链接或特殊文件');
     }
-  }
+  };
+  visit('lib');
+  if (fs.existsSync(checkedPath(REPO_ROOT, 'assets'))) visit('assets');
+  if (fs.existsSync(checkedPath(REPO_ROOT, 'ui', 'dashboard.html'))) files.push('ui/dashboard.html');
+  for (const name of ['hook-session-start', 'hook-pre-invocation', 'hook-stop', 'mcp-server',
+    'sync', 'backup', 'auto-backup']) files.push('scripts/' + name + '.mjs');
+  return files;
 }
 
 /**
@@ -61,8 +59,15 @@ function copyDirRecursive(srcDir, dstDir) {
  * @returns {string}
  */
 export function formatHookCommand(execPath, relativeScript) {
-  const quotedNode = /\s/.test(execPath) ? `"${execPath}"` : execPath;
-  return `${quotedNode} ${relativeScript}`;
+  function shellArgument(value) {
+    if (/^[\w.:/\\-]+$/.test(value)) return value;
+    if (process.platform === 'win32') {
+      if (/[%!"\r\n]/.test(value)) throw new Error('Hook 命令路径含宿主命令行无法可靠表示的字符');
+      return '"' + value + '"';
+    }
+    return "'" + value.replaceAll("'", "'\\''") + "'";
+  }
+  return shellArgument(execPath) + ' ' + shellArgument(relativeScript);
 }
 
 /**
@@ -70,39 +75,36 @@ export function formatHookCommand(execPath, relativeScript) {
  * @param {{ targetDir?: string, dataDir?: string }} [opts]
  */
 export function installPlugin(opts = {}) {
-  const targetDir = opts.targetDir || path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-memory');
-  const dataDir = opts.dataDir || path.join(os.homedir(), '.agy-memory');
-
-  fs.mkdirSync(targetDir, { recursive: true });
-
-  // 1. 复制插件清单、说明、规则与库代码
-  copyFileEnsure(path.join(REPO_ROOT, 'plugin.json'), path.join(targetDir, 'plugin.json'));
-  copyFileEnsure(path.join(REPO_ROOT, 'README.md'), path.join(targetDir, 'README.md'));
-  copyFileEnsure(path.join(REPO_ROOT, 'rules', 'AGENTS.md'), path.join(targetDir, 'rules', 'AGENTS.md'));
-  copyDirRecursive(path.join(REPO_ROOT, 'lib'), path.join(targetDir, 'lib'));
-  if (fs.existsSync(path.join(REPO_ROOT, 'assets'))) {
-    copyDirRecursive(path.join(REPO_ROOT, 'assets'), path.join(targetDir, 'assets'));
+  const targetDir = checkedPath(opts.targetDir || path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-memory'));
+  const dataDir = checkedPath(opts.dataDir || path.join(os.homedir(), '.agy-memory'));
+  for (const [a, b] of [[targetDir, dataDir], [REPO_ROOT, targetDir], [REPO_ROOT, dataDir]]) {
+    if (overlaps(a, b) || overlaps(b, a)) throw new Error('插件源、安装目标及记忆账本目录必须各自独立');
   }
-  if (fs.existsSync(path.join(REPO_ROOT, 'ui', 'dashboard.html'))) {
-    copyFileEnsure(
-      path.join(REPO_ROOT, 'ui', 'dashboard.html'),
-      path.join(targetDir, 'ui', 'dashboard.html')
-    );
+  if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
+    const manifest = ordinaryFile(checkedPath(targetDir, 'plugin.json'));
+    let plugin;
+    try { plugin = JSON.parse(fs.readFileSync(manifest, 'utf8')); } catch {}
+    if (plugin?.name !== 'agy-memory') throw new Error('非空目标没有本插件的安装清单');
   }
 
-  for (const scriptName of [
-    'hook-session-start.mjs',
-    'hook-pre-invocation.mjs',
-    'hook-stop.mjs',
-    'mcp-server.mjs',
-    'sync.mjs',
-    'backup.mjs',
-    'auto-backup.mjs',
-  ]) {
-    copyFileEnsure(
-      path.join(REPO_ROOT, 'scripts', scriptName),
-      path.join(targetDir, 'scripts', scriptName)
-    );
+  // Preflight every destination before publishing the first file.
+  const files = collectInstallFiles();
+  const plan = files.map((name) => {
+    const source = checkedPath(REPO_ROOT, name);
+    if (!fs.lstatSync(source).isFile()) throw new Error('插件源文件类型不正确');
+    return { name, source, target: ordinaryFile(checkedPath(targetDir, name)) };
+  });
+  for (const name of ['mcp_config.json', 'hooks.json']) ordinaryFile(checkedPath(targetDir, name));
+
+  ensureStore(dataDir);
+  for (const { name, source, target } of plan) {
+    const content = fs.readFileSync(source);
+    if (name.startsWith('scripts/hook-')) {
+      // The host launches hooks independently from MCP and does not inherit its env.
+      atomicWriteFile(target, 'process.env.AGY_MEMORY_HOME = ' + JSON.stringify(dataDir) + ';\n' + content.toString('utf8'));
+    } else {
+      atomicWriteFile(target, content);
+    }
   }
 
   // 2. 生成已解析本机绝对路径的 mcp_config.json
@@ -156,18 +158,20 @@ export function installPlugin(opts = {}) {
   };
   atomicWriteFile(path.join(targetDir, 'hooks.json'), JSON.stringify(hooksConfig, null, 2) + '\n');
 
-  // 4. 幂等初始化独立记忆目录（绝不覆盖已有数据）
-  ensureStore(dataDir);
-
   return { targetDir, dataDir, mcpServerPath };
 }
 
 // 仅作为主脚本直接执行时输出结果
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const { targetDir, dataDir } = parseArgs(process.argv.slice(2));
-  const res = installPlugin({ targetDir, dataDir });
-  console.log(`已安装 agy-memory 插件到: ${res.targetDir}`);
-  console.log(`个人记忆账本目录已就绪（未覆盖已有文件）: ${res.dataDir}`);
-  console.log('可在 Antigravity 面板的 Customizations 中启用/管理，或新开会话直接体验。');
+  try {
+    const { targetDir, dataDir } = parseArgs(process.argv.slice(2));
+    const res = installPlugin({ targetDir, dataDir });
+    console.log('已安装 agy-memory 插件到: ' + redactText(res.targetDir));
+    console.log('个人记忆账本目录已就绪: ' + redactText(res.dataDir));
+    console.log('可在 Antigravity 面板的 Customizations 中启用/管理，或新开会话直接体验。');
+  } catch (error) {
+    console.error('[agy-memory:install] ' + redactText(error.message));
+    process.exitCode = 1;
+  }
 }

@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -51,8 +51,24 @@ import { runAutoBackup } from '../scripts/auto-backup.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+// All children inherit an empty profile. Git may contact only local file remotes.
+const testProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-test-profile-'));
+for (const name of Object.keys(process.env)) {
+  if (/^(?:GIT_|AGY_MEMORY_|RCLONE_)/i.test(name)) delete process.env[name];
+}
+Object.assign(process.env, {
+  HOME: testProfile, USERPROFILE: testProfile, TZ: 'Asia/Shanghai',
+  XDG_CONFIG_HOME: path.join(testProfile, 'config'),
+  AGY_MEMORY_HOME: path.join(testProfile, 'default-ledger'),
+  AGY_MEMORY_BRAIN_DIR: path.join(testProfile, 'brain'),
+  GIT_CONFIG_GLOBAL: path.join(testProfile, 'gitconfig'),
+  GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0',
+  GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'init.defaultBranch', GIT_CONFIG_VALUE_0: 'main',
+});
+after(() => fs.rmSync(testProfile, { recursive: true, force: true }));
+
 function makeTempDir(prefix = 'agy-memory-test-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return fs.mkdtempSync(path.join(testProfile, prefix));
 }
 
 test('store: ensureStore 幂等不覆盖已有数据', () => {
@@ -338,6 +354,7 @@ test('hooks 子进程端到端: Stop 与 SessionStart 输出合法 JSON 且非�
     const parsedStart = JSON.parse(startRes.stdout);
     assert.ok(Array.isArray(parsedStart.injectSteps));
     const sysMsg = parsedStart.injectSteps[0]?.systemMessage?.systemMessage;
+    assert.match(sysMsg, /my-workspace/);
     assert.match(sysMsg, /测试 Stop Hook/);
     assert.match(sysMsg, /当前工作区：other-project/);
 
@@ -581,7 +598,10 @@ test('install.mjs 端到端: 生成完整插件包且二次安装不覆盖用户
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_audit.eager, true);
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_topic.eager, true);
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_dashboard.eager, true);
-    assert.equal(fs.existsSync(path.join(res1.targetDir, 'ui', 'dashboard.html')), true);
+    const shippedPanel = path.join(REPO_ROOT, 'ui', 'dashboard.html');
+    const installedPanel = path.join(res1.targetDir, 'ui', 'dashboard.html');
+    assert.equal(fs.existsSync(installedPanel), fs.existsSync(shippedPanel));
+    if (fs.existsSync(shippedPanel)) assert.deepEqual(fs.readFileSync(installedPanel), fs.readFileSync(shippedPanel));
 
     const hooksCfg = JSON.parse(fs.readFileSync(path.join(res1.targetDir, 'hooks.json'), 'utf8'));
     assert.ok(Array.isArray(hooksCfg['agy-memory'].PreInvocation));
@@ -640,13 +660,17 @@ test('inject V2: 极薄路标投影让 6 个长细节项目零截断且当前工
 test('compact & PreInvocation: 常规轮次零注入，命中 /compact、步数回落与尾部压缩事件各重注一次且防重复', () => {
   const dir = makeTempDir('agy-compact-test-');
   const transcriptDir = makeTempDir('agy-compact-transcript-');
+  const originalBrain = process.env.AGY_MEMORY_BRAIN_DIR;
+  process.env.AGY_MEMORY_BRAIN_DIR = transcriptDir;
   try {
     ensureStore(dir);
     upsertPreference(dir, { summary: '中文简洁回复' });
     upsertProject(dir, { workspace: 'demo-app', summary: 'V2 开发中' });
     addMemory(dir, { workspace: 'demo-app', summary: 'PreInvocation 平时不注入以保护 KV-Cache' });
 
-    const transcriptFile = path.join(transcriptDir, 'transcript.jsonl');
+    const logs = path.join(transcriptDir, 'conv-c1', '.system_generated', 'logs');
+    fs.mkdirSync(logs, { recursive: true });
+    const transcriptFile = path.join(logs, 'transcript.jsonl');
     fs.writeFileSync(
       transcriptFile,
       JSON.stringify({ type: 'USER_INPUT', content: '<USER_REQUEST>开始开发</USER_REQUEST>' }) + '\n',
@@ -767,6 +791,7 @@ test('compact & PreInvocation: 常规轮次零注入，命中 /compact、步数�
     assert.deepEqual(JSON.parse(rBad.stdout), {});
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+    process.env.AGY_MEMORY_BRAIN_DIR = originalBrain;
     fs.rmSync(transcriptDir, { recursive: true, force: true });
   }
 });
@@ -1319,9 +1344,13 @@ test('mcp-server MCP App 协议端到端: resources 与 memory_dashboard / memor
       content: '单文件打包验证（来源:[demo]）。',
     });
 
+    // Exercise resource transport with the supplied template if the built UI is absent.
+    const shippedPanel = path.join(REPO_ROOT, 'ui', 'dashboard.html');
+    const resourceFile = fs.existsSync(shippedPanel) ? shippedPanel : path.join(dir, 'resource.html');
+    if (resourceFile !== shippedPanel) fs.copyFileSync(path.join(REPO_ROOT, 'ui', 'src', 'template.html'), resourceFile);
     const child = spawn(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, AGY_MEMORY_HOME: dir },
+      env: { ...process.env, AGY_MEMORY_HOME: dir, AGY_MEMORY_APP_HTML: resourceFile },
     });
 
     let buffer = '';
@@ -1363,7 +1392,8 @@ test('mcp-server MCP App 协议端到端: resources 与 memory_dashboard / memor
     const resRead = await rpc(3, 'resources/read', { uri: 'ui://agy-memory/dashboard.html' });
     const htmlContent = resRead.result.contents[0];
     assert.equal(htmlContent.mimeType, 'text/html;profile=mcp-app');
-    assert.ok(htmlContent.text.length > 1000);
+    assert.equal(htmlContent.text, fs.readFileSync(resourceFile, 'utf8'));
+    if (resourceFile === shippedPanel) assert.ok(htmlContent.text.length > 1000);
     assert.doesNotMatch(htmlContent.text, /<(?:script|link)[^>]+https?:\/\//i);
 
     const toolsRes = await rpc(4, 'tools/list');
@@ -1845,11 +1875,12 @@ test('cloud.mjs + auto-backup.mjs 端到端模拟: 5TB 完整轮转 / 15GB 缩�
       execRclone: mockSlimExec,
     });
     assert.equal(resSlim.mode, 'slim');
-    assert.equal(resSlim.keptCount, 2);
-    assert.deepEqual(resSlim.rotatedRemoved, ['agy-memory-backup-20261126-220000-d-test.tar.gz']);
+    // The fixture only lists unregistered legacy names. None can authorize deletion.
+    assert.equal(resSlim.keptCount, 1);
+    assert.deepEqual(resSlim.rotatedRemoved, []);
     assert.equal(
-      slimCalls.some((c) => c[0] === 'deletefile' && c[1].endsWith('20261126-220000-d-test.tar.gz')),
-      true
+      slimCalls.some((c) => c[0] === 'deletefile'),
+      false
     );
 
     // 2. 模拟剩余空间 <100MB：安全跳过且不调用 copyto
@@ -1884,7 +1915,8 @@ test('cloud.mjs + auto-backup.mjs 端到端模拟: 5TB 完整轮转 / 15GB 缩�
     assert.equal(resAutoErr.ok, true);
     assert.equal(fs.existsSync(resAutoErr.backup.archivePath), true);
     assert.equal(resAutoErr.cloud.ok, false);
-    assert.ok(resAutoErr.warnings.some((w) => /simulated oauth expired/.test(w)));
+    assert.ok(resAutoErr.warnings.some((w) => /云盘/.test(w)));
+    assert.doesNotMatch(JSON.stringify(resAutoErr), /simulated oauth expired/);
 
     const lastLog = JSON.parse(fs.readFileSync(resAutoErr.logPath, 'utf8').trim().split(/\r?\n/).pop());
     assert.equal(lastLog.cloud.ok, false);
@@ -1959,4 +1991,977 @@ test('inject V2.2: 25 条偏好超预算压测下保住最新偏好、严守预�
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// R1 regression cases
+
+test('R1 transcript confines reads to a unique session and a bounded tail', async () => {
+  const { extractTranscriptExcerpt, resolveConversationTranscript } = await import('../lib/recall.mjs');
+  const root = makeTempDir();
+  const ledger = path.join(root, 'ledger');
+  const brainDir = path.join(root, 'brain');
+  const id = 'session-one';
+  const file = path.join(brainDir, id, '.system_generated', 'logs', 'transcript.jsonl');
+  const elsewhere = path.join(root, 'notes', 'transcript.jsonl');
+  for (const f of [file, elsewhere]) fs.mkdirSync(path.dirname(f), { recursive: true });
+  const row = content => JSON.stringify({ type: 'USER_INPUT', content }) + '\n';
+  fs.writeFileSync(elsewhere, row('outside fixture'));
+  fs.writeFileSync(file, row('past the budget') + row('a'.repeat(1024 * 1024)) + row('recent fixture'));
+  upsertSession(ledger, { conversationId: id, transcriptPath: elsewhere });
+  assert.equal(resolveConversationTranscript(ledger, id, { brainDir }).transcriptPath, file);
+  assert.equal(extractTranscriptExcerpt(elsewhere, { brainDir }), '');
+  const excerpt = extractTranscriptExcerpt(file, { brainDir });
+  assert.match(excerpt, /recent fixture/);
+  assert.doesNotMatch(excerpt, /past the budget|outside fixture/);
+  fs.mkdirSync(path.join(brainDir, 'session-two'));
+  assert.equal(resolveConversationTranscript(ledger, 'session-', { brainDir }), null);
+  const alias = path.join(brainDir, 'session-alias');
+  fs.symlinkSync(path.join(brainDir, id), alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(extractTranscriptExcerpt(path.join(alias, '.system_generated', 'logs', 'transcript.jsonl'), { brainDir }), '');
+});
+
+test('R1 topic replacement preserves exact prior bytes and refuses ambiguous or linked destinations', () => {
+  const root = makeTempDir();
+  const ledger = path.join(root, 'ledger');
+  const first = writeTopic(ledger, { name: 'alpha', aliases: ['shared'], content: 'v1' });
+  const before = fs.readFileSync(first.filePath);
+  writeTopic(ledger, { name: 'alpha', content: 'v2' });
+  assert.deepEqual(fs.readFileSync(first.filePath + '.bak'), before);
+  writeTopic(ledger, { name: 'beta', aliases: ['shared'], content: 'independent' });
+  assert.throws(() => writeTopic(ledger, { name: 'shared', content: 'ambiguous' }));
+  assert.throws(() => writeTopic(ledger, { name: 'alpha', mode: 'typo', content: 'ignored' }));
+  const other = path.join(root, 'saved.txt');
+  fs.writeFileSync(other, 'keep');
+  fs.unlinkSync(first.filePath + '.bak');
+  fs.linkSync(other, first.filePath + '.bak');
+  assert.throws(() => writeTopic(ledger, { name: 'alpha', content: 'v3' }));
+  assert.equal(fs.readFileSync(other, 'utf8'), 'keep');
+  assert.match(fs.readFileSync(first.filePath, 'utf8'), /v2/);
+  const anotherLedger = path.join(root, 'linked');
+  ensureStore(anotherLedger);
+  const topicDir = path.join(anotherLedger, 'topics');
+  fs.symlinkSync(root, topicDir, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => listTopics(anotherLedger));
+  assert.equal(slugifyTopicName('CON.notes'), 'con-topic.notes');
+});
+
+test('R1 hook diagnostics retain only metadata and compact markers stay bound to their session', () => {
+  const ledger = makeTempDir();
+  const brain = process.env.AGY_MEMORY_BRAIN_DIR;
+  const file = path.join(brain, 'compact-owner', '.system_generated', 'logs', 'transcript.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ type: 'CHECKPOINT', created_at: 'private marker example' }));
+  const args = { conversationId: 'different-session', transcriptPath: file, invocationNum: 1,
+    lastUserInput: 'private sentence token=sample_leak_999' };
+  const env = { ...process.env, AGY_MEMORY_HOME: ledger, AGY_MEMORY_DEBUG: '1' };
+  for (const name of ['hook-pre-invocation', 'hook-stop']) {
+    const child = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', name + '.mjs')], {
+      env, input: JSON.stringify(args), encoding: 'utf8', timeout: 5000,
+    });
+    assert.equal(child.status, 0);
+    assert.deepEqual(JSON.parse(child.stdout), {});
+  }
+  const log = JSON.parse(fs.readFileSync(path.join(ledger, 'debug.log'), 'utf8').trim());
+  assert.equal(log.tailMarker, null);
+  assert.equal(log.isCompactCmd, false);
+  assert.doesNotMatch(JSON.stringify(log), /different-session|private sentence|private marker|sample_leak_999/);
+  const [session] = readSessions(ledger);
+  assert.match(session.lastUserInput, /private sentence/);
+  assert.doesNotMatch(session.lastUserInput, /sample_leak_999/);
+  assert.equal(session.transcriptPath, '');
+  assert.match(readTranscriptTailCompactMarker(file), /^event:[a-f0-9]+$/);
+});
+
+test('R1 MCP rejects invalid write types, protects legacy snapshots and emits fixed parser diagnostics', () => {
+  const ledger = makeTempDir();
+  const { record } = addMemory(ledger, { summary: 'fixture', workspace: 'repo' });
+  forgetMemory(ledger, { id: record.id });
+  fs.appendFileSync(path.join(ledger, 'memories.jsonl'),
+    JSON.stringify({ id: 'old', summary: 'token=sample_private_value', workspace: 'old' }) + '\n');
+  const call = (id, name, args) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
+    params: { name, arguments: args } });
+  const line = 'opaque-parser-fixture';
+  const req = [line, call(1, 'memory_ui_forget', { id: record.id, undo: 'false' }),
+    call(2, 'memory_ui_snapshot', {}), call(3, 'memory_remember', { summary: 'password=sample_private_value' })];
+  const child = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
+    env: { ...process.env, AGY_MEMORY_HOME: ledger }, input: req.join('\n') + '\n', encoding: 'utf8', timeout: 8000,
+  });
+  assert.equal(child.status, 0);
+  assert.doesNotMatch(child.stderr, /opaque-parser-fixture/);
+  assert.doesNotMatch(child.stdout, /sample_private_value/);
+  const [invalid, snap, secret] = child.stdout.trim().split('\n').map(s => JSON.parse(s).result);
+  assert.equal(invalid.isError, true);
+  assert.equal(secret.isError, true);
+  assert.equal(getActiveMemories(ledger).some(m => m.id === record.id), false);
+  assert.deepEqual(JSON.parse(snap.content[0].text), snap.structuredContent);
+  assert.equal(snap.structuredContent.memories.some(m => m.id === 'old'), true);
+});
+
+test('R1 incomplete hook input returns one object with stdin still open', async () => {
+  const dir = makeTempDir();
+  const child = spawn(process.execPath, [path.join(REPO_ROOT, 'scripts', 'hook-pre-invocation.mjs')], {
+    env: { ...process.env, AGY_MEMORY_HOME: dir }, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const exited = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', resolve);
+  });
+  const timer = setTimeout(() => child.kill(), 6000);
+  try {
+    let stdout = '';
+    child.stdout.setEncoding('utf8').on('data', piece => { stdout += piece; });
+    child.stdin.write('{"conversationId":');
+    assert.equal(await exited, 0);
+    assert.deepEqual(JSON.parse(stdout), {});
+  } finally { clearTimeout(timer); child.stdin.destroy(); }
+});
+
+test('R1 legacy text is masked before a preview cuts a credential-bearing URL', () => {
+  const ledger = makeTempDir();
+  ensureStore(ledger);
+  const url = 'https://fixture-name:' + 'privatefixture'.repeat(18) + '@example.invalid/repo';
+  const file = path.join(ledger, 'preferences.md');
+  const bytes = '# 历史偏好\n\n- ' + url + '\n';
+  fs.writeFileSync(file, bytes);
+  assert.doesNotMatch(buildSessionStartContext(ledger), /fixture-name|privatefixture/);
+  assert.doesNotMatch(buildCompactReinjectContext(ledger), /fixture-name|privatefixture/);
+  assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+});
+
+test('R1 identifiable credentials in a backup path or remote are refused before use', async () => {
+  const { splitRcloneRemote } = await import('../lib/cloud.mjs');
+  const dir = makeTempDir();
+  const dest = path.join(dir, 'password=fixture-value');
+  assert.throws(() => backupLedger({ dataDir: path.join(dir, 'ledger'), dest }),
+    err => !err.message.includes('fixture-value'));
+  assert.equal(fs.existsSync(dest), false);
+  const sample = 'ghp_' + 'x'.repeat(24);
+  assert.throws(() => splitRcloneRemote('test:' + sample), err => !err.message.includes(sample));
+});
+
+test('R1 store: a live writer keeps its lock and a killed writer is recovered immediately', async (t) => {
+  const { once } = await import('node:events');
+  const { withFileLock } = await import('../lib/store.mjs');
+  const dir = makeTempDir('agy-r1-lock-');
+  const moduleUrl = new URL('../lib/store.mjs', import.meta.url).href;
+  const script = [
+    'import fs from "node:fs";',
+    'const { withFileLock } = await import(process.argv[1]);',
+    'withFileLock(process.argv[2], () => {',
+    '  fs.writeSync(1, "ready\\n");',
+    '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);',
+    '});',
+  ].join('\n');
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script, moduleUrl, dir], {
+    cwd: dir, env: { ...process.env, AGY_MEMORY_HOME: dir }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exit = once(child, 'exit');
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    try { await exit; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+  const ready = await Promise.race([
+    once(child.stdout, 'data'),
+    exit.then(() => { throw new Error('child exited before acquiring the lock'); }),
+  ]);
+  assert.match(String(ready[0]), /ready/);
+  const lock = path.join(dir, '.agy-memory.lock');
+  fs.utimesSync(lock, new Date(0), new Date(0));
+  let entered = false;
+  assert.throws(() => withFileLock(dir, () => { entered = true; }, { staleMs: 1, timeoutMs: 60 }), /超时/);
+  assert.equal(entered, false);
+  child.kill('SIGKILL');
+  await exit;
+  assert.equal(withFileLock(dir, () => 7, { staleMs: 60000, timeoutMs: 1000 }), 7);
+});
+
+test('R1 store: release preserves the committed result and primary exception', async (t) => {
+  const { withFileLock } = await import('../lib/store.mjs');
+  const dir = makeTempDir('agy-r1-release-');
+  const lock = path.join(dir, '.agy-memory.lock');
+  const realRemove = fs.rmdirSync;
+  const mock = t.mock.method(fs, 'rmdirSync', function (candidate, ...args) {
+    if (candidate === lock) throw Object.assign(new Error('simulated sharing violation'), { code: 'EBUSY' });
+    return realRemove.call(this, candidate, ...args);
+  });
+  try {
+    assert.equal(withFileLock(dir, () => 'committed'), 'committed');
+    mock.mock.restore();
+    fs.utimesSync(lock, new Date(0), new Date(0));
+    const original = new Error('main failure');
+    assert.throws(() => withFileLock(dir, () => {
+      t.mock.method(fs, 'rmdirSync', () => { throw new Error('secondary failure'); });
+      throw original;
+    }, { staleMs: 1 }), (err) => err === original);
+  } finally {
+    t.mock.restoreAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 store: failed atomic commit keeps the prior file and cleans the owned temp', async (t) => {
+  const { atomicWriteFile } = await import('../lib/store.mjs');
+  const dir = makeTempDir('agy-r1-commit-');
+  try {
+    const target = path.join(dir, 'previous.md');
+    fs.writeFileSync(target, 'old bytes');
+    t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('simulated I/O'), { code: 'EIO' }); });
+    assert.throws(() => atomicWriteFile(target, 'replacement'), /simulated I\/O/);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'old bytes');
+    assert.deepEqual(fs.readdirSync(dir), ['previous.md']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 store: preserve unterminated rows and causal undo after an observed newer device clock', () => {
+  const dir = makeTempDir('agy-r1-events-');
+  try {
+    ensureStore(dir);
+    const local = path.join(dir, 'memories', getDeviceId(dir) + '.jsonl');
+    const prior = JSON.stringify({ id: 'older', summary: 'imported', tags: [] });
+    fs.writeFileSync(local, prior);
+    const added = addMemory(dir, { summary: 'next entry' });
+    assert.ok(fs.readFileSync(local, 'utf8').startsWith(prior + '\n'));
+    assert.deepEqual(new Set(readAllMemoriesWithStats(dir).rows.map(r => r.id)), new Set(['older', added.record.id]));
+    const future = new Date(Date.now() + 60000).toISOString();
+    fs.writeFileSync(path.join(dir, 'memories', 'z-other-device.jsonl'), JSON.stringify({
+      type: 'forget', targetId: 'older', ts: future,
+    }) + '\n');
+    const undone = forgetMemory(dir, { id: 'older', undo: true });
+    assert.ok(Date.parse(undone.tombstone.ts) > Date.parse(future));
+    assert.equal(readAllMemoriesWithStats(dir).rows.find(r => r.id === 'older').forgotten, false);
+    fs.appendFileSync(local, '{"partial"');
+    const recovered = addMemory(dir, { summary: 'after an interrupted append' });
+    const replayed = readAllMemoriesWithStats(dir);
+    assert.equal(replayed.badLines, 1);
+    assert.ok(replayed.rows.some(r => r.id === recovered.record.id));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 store: new device entries with the same six-hex prefix can coexist', async (t) => {
+  const { default: crypto } = await import('node:crypto');
+  const dir = makeTempDir('agy-r1-id-');
+  try {
+    ensureStore(dir);
+    let counter = 0;
+    t.mock.method(crypto, 'randomBytes', (size) => {
+      const out = Buffer.alloc(size);
+      if (size > 4) out.writeUInt32BE(++counter, size - 4);
+      return out;
+    });
+    const a = addMemory(dir, { summary: 'first' }).record;
+    const b = addMemory(dir, { summary: 'second' }).record;
+    assert.equal(a.id.slice(0, 19), b.id.slice(0, 19));
+    assert.notEqual(a.id, b.id);
+    assert.equal(readAllMemoriesWithStats(dir).rows.length, 2);
+    assert.equal(forgetMemory(dir, { id: a.id.slice(0, 19) }).ambiguous, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 store: path checks reject a linked ancestor and a link-backed shard before append', async (t) => {
+  const dir = makeTempDir('agy-r1-file-types-');
+  try {
+    ensureStore(dir);
+    const shardDir = path.join(dir, 'memories');
+    const local = path.join(shardDir, getDeviceId(dir) + '.jsonl');
+    fs.writeFileSync(local, '');
+    const lstat = fs.lstatSync;
+    let link = shardDir;
+    t.mock.method(fs, 'lstatSync', function (file, ...args) {
+      const actual = lstat.call(this, file, ...args);
+      if (file === link) return { ...actual, isSymbolicLink: () => true };
+      return actual;
+    });
+    assert.throws(() => addMemory(dir, { summary: 'rejected directory' }), /链接|联接/);
+    link = local;
+    assert.throws(() => addMemory(dir, { summary: 'rejected file' }), /链接|联接/);
+    assert.equal(fs.statSync(local).size, 0);
+  } finally {
+    t.mock.restoreAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 store: malformed mutable indexes and an invalid project header preserve prior bytes', () => {
+  const dir = makeTempDir('agy-r1-mutable-');
+  try {
+    ensureStore(dir);
+    const state = path.join(dir, 'state.json');
+    fs.writeFileSync(state, '{incomplete');
+    assert.throws(() => updateConvGuard(dir, 'current', { lastStepCount: 3 }), /state\.json/);
+    assert.equal(fs.readFileSync(state, 'utf8'), '{incomplete');
+    const sessions = path.join(dir, 'sessions.jsonl');
+    fs.writeFileSync(sessions, '{"conversationId":"valid"}\n{"partial":');
+    assert.throws(() => upsertSession(dir, { conversationId: 'current' }), /损坏/);
+    assert.equal(fs.readFileSync(sessions, 'utf8'), '{"conversationId":"valid"}\n{"partial":');
+    const project = path.join(dir, 'projects.md');
+    const original = fs.readFileSync(project, 'utf8');
+    assert.throws(() => upsertProject(dir, { workspace: 'two\nlines', summary: 'fixture' }), /工作区名称/);
+    assert.equal(fs.readFileSync(project, 'utf8'), original);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 store: auto-captured snippets and legacy session views mask a synthetic credential', () => {
+  const dir = makeTempDir('agy-r1-session-mask-');
+  try {
+    ensureStore(dir);
+    const sessions = path.join(dir, 'sessions.jsonl');
+    const sample = 'credential-marker-for-test';
+    const text = 'token=' + sample;
+    fs.writeFileSync(sessions, JSON.stringify({ conversationId: 'old', lastUserInput: text }) + '\n');
+    assert.ok(!readSessions(dir)[0].lastUserInput.includes(sample));
+    assert.ok(!sanitizeUserSnippet(text).includes(sample));
+    upsertSession(dir, { conversationId: 'new', lastUserInput: text });
+    assert.ok(!fs.readFileSync(sessions, 'utf8').includes(sample));
+    for (const write of [addMemory, upsertProject, upsertPreference]) {
+      assert.throws(() => write(dir, { summary: text }), /凭据/);
+    }
+    const item = addMemory(dir, { summary: 'safe' });
+    assert.throws(() => forgetMemory(dir, { id: item.record.id, reason: text }), /凭据/);
+    writeState(dir, { schemaVersion: 1, custom: { password: sample } });
+    assert.ok(!fs.readFileSync(path.join(dir, 'state.json'), 'utf8').includes(sample));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 store: a long-running MCP writer retries cleanup after a sharing violation', async (t) => {
+  const { withFileLock } = await import('../lib/store.mjs');
+  const dir = makeTempDir('agy-r1-release-retry-');
+  const lock = path.join(dir, '.agy-memory.lock');
+  let blocked = true;
+  for (const method of ['renameSync', 'unlinkSync']) {
+    const original = fs[method];
+    t.mock.method(fs, method, function (file, ...args) {
+      if (blocked && path.dirname(file) === lock) {
+        throw Object.assign(new Error('temporary sharing violation'), { code: 'EBUSY' });
+      }
+      return original.call(this, file, ...args);
+    });
+  }
+  try {
+    assert.equal(withFileLock(dir, () => 'done'), 'done');
+    assert.ok(fs.existsSync(lock));
+    blocked = false;
+    // The original holder stays alive without taking another lock.
+    const deadline = Date.now() + 2000;
+    while (fs.existsSync(lock) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(fs.existsSync(lock), false);
+    assert.equal(withFileLock(dir, () => 1), 1);
+  } finally {
+    t.mock.restoreAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 store: Windows path aliases and device spellings are rejected before I/O', async (t) => {
+  const { checkedPath } = await import('../lib/fs-safe.mjs');
+  const dir = makeTempDir('agy-r1-path-');
+  try {
+    const guard = t.mock.method(fs, 'lstatSync', () => { throw new Error('unexpected filesystem access'); });
+    assert.throws(() => checkedPath(dir, 'file:stream'), /文件名/);
+    assert.throws(() => checkedPath(dir, 'NUL.txt'), /文件名/);
+    assert.throws(() => checkedPath('C:relative'), /本地路径/);
+    assert.throws(() => checkedPath('\\\\?\\' + dir), /本地路径/);
+    if (process.platform === 'win32') {
+      assert.throws(() => checkedPath(path.join(dir, 'folder.')), /文件名/);
+      assert.throws(() => checkedPath(path.join(dir, 'file:stream')), /文件名/);
+    }
+    assert.equal(guard.mock.callCount(), 0);
+  } finally {
+    t.mock.restoreAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 store: stale owner with a recycled PID is recovered only on birth evidence', async (t) => {
+  if (!['linux', 'win32', 'darwin'].includes(process.platform)) return t.skip('OS birth query unavailable');
+  const { withFileLock } = await import('../lib/store.mjs');
+  const dir = makeTempDir('agy-r1-recycled-');
+  try {
+    const lock = path.join(dir, '.agy-memory.lock');
+    fs.mkdirSync(lock);
+    const marker = path.join(lock, 'owner-' + process.pid + '-' + '0'.repeat(32));
+    // Fixture identifies a previous process with this PID. The current process remains alive.
+    const old = process.platform === 'linux' ? 'linux:00000000-0000-0000-0000-000000000000/0' : 'node-before:1';
+    fs.writeFileSync(marker, old);
+    fs.utimesSync(lock, new Date(0), new Date(0));
+    assert.equal(withFileLock(dir, () => 'recovered', { timeoutMs: 3000, staleMs: 10 }), 'recovered');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 store: legacy identical IDs preserve distinct rows and block ambiguous mutations', () => {
+  const dir = makeTempDir('agy-r1-legacy-ids-');
+  try {
+    ensureStore(dir);
+    const legacy = path.join(dir, 'memories.jsonl');
+    const shard = path.join(dir, 'memories', 'old-device.jsonl');
+    const shared = { id: 'old-id', summary: 'first entry' };
+    const distinct = { id: shared.id, summary: 'another entry' };
+    const before = JSON.stringify(shared) + '\n';
+    fs.writeFileSync(legacy, before);
+    fs.writeFileSync(shard, [shared, distinct].map(r => JSON.stringify(r)).join('\n') + '\n');
+    assert.equal(readAllMemoriesWithStats(dir).rows.length, 2);
+    assert.ok(forgetMemory(dir, { query: 'another' }).ambiguous);
+    assert.throws(() => addMemory(dir, { summary: 'replacement', supersedes: shared.id }), /核对原始分片/);
+    const events = [
+      { type: 'forget', targetId: shared.id, ts: '2025-01-01T00:00:00Z' },
+      { type: 'unforget', targetId: shared.id, ts: '2025-01-02T00:00:00Z' },
+    ];
+    fs.appendFileSync(shard, events.map(r => JSON.stringify(r)).join('\n') + '\n');
+    assert.equal(getActiveMemories(dir).length, 0);
+    assert.ok(forgetMemory(dir, { id: shared.id, undo: true }).ambiguous);
+    assert.deepEqual(getActiveMemories(dir, { includeForgotten: true }).map(r => r.summary).sort(),
+      ['another entry', 'first entry']);
+    assert.ok(addMemory(dir, { summary: 'normal entry' }).ok);
+    assert.equal(getActiveMemories(dir).length, 1);
+    assert.equal(fs.readFileSync(legacy, 'utf8'), before);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function r1LocalGit(t) {
+  const root = makeTempDir('agy-r1-git-');
+  const previous = new Map();
+  for (const [name, value] of Object.entries({
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'gitconfig'),
+    GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_COUNT: '0', GIT_TERMINAL_PROMPT: '0',
+    GIT_CEILING_DIRECTORIES: root, AGY_MEMORY_DEVICE_ID: 'd-r1',
+  })) {
+    previous.set(name, process.env[name]);
+    process.env[name] = value;
+  }
+  t.after(() => {
+    for (const [key, old] of previous) {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  function cmd(dir, ...args) {
+    const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  }
+  return { root, cmd };
+}
+
+test('R1 sync: 凭据在创建仓库前被拒绝，历史配置在状态和异常中隐藏', (t) => {
+  const { root, cmd } = r1LocalGit(t);
+  const dir = path.join(root, 'ledger');
+  const token = 'FAKE_UNIT_TEST_VALUE';
+  const url = 'https://unit:' + token + '@example.invalid/synthetic.git';
+  assert.throws(() => initSyncRepo({ dataDir: dir, remoteUrl: url }), (e) => !String(e.stack).includes(token));
+  assert.equal(fs.existsSync(dir), false);
+  initSyncRepo({ dataDir: dir });
+  cmd(dir, 'remote', 'add', 'origin', url);
+  assert.equal(JSON.stringify(getSyncStatus({ dataDir: dir })).includes(token), false);
+  assert.throws(() => syncRepo({ dataDir: dir }), (e) => !String(e.stack).includes(token));
+  cmd(dir, 'remote', 'set-url', 'origin', path.join(root, 'missing-local-origin'));
+  cmd(dir, 'config', 'remote.origin.pushurl', url);
+  assert.throws(() => syncRepo({ dataDir: dir }), (e) => !String(e.stack).includes(token));
+});
+
+test('R1 sync: 仅提交账本，拒绝已跟踪的本机文件，嵌套账本不会改动父仓库', (t) => {
+  const { root, cmd } = r1LocalGit(t);
+  cmd(root, 'init');
+  const dir = path.join(root, 'child');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'custom.log'), 'private');
+  assert.equal(getSyncStatus({ dataDir: dir }).initialized, false);
+  assert.throws(() => syncRepo({ dataDir: dir }));
+  initSyncRepo({ dataDir: dir });
+  assert.equal(cmd(dir, 'ls-files', '--', 'custom.log'), '');
+  assert.equal(cmd(root, 'ls-files'), '');
+  fs.writeFileSync(path.join(dir, '.agy-backup-owner'), 'private-fixture');
+  cmd(dir, 'add', '-f', '.agy-backup-owner');
+  assert.throws(() => syncRepo({ dataDir: dir }), /私有/);
+  assert.equal(cmd(dir, 'ls-tree', '--name-only', 'HEAD', '--', '.agy-backup-owner'), '');
+});
+
+test('R1 sync: 隔离冲突与远端分片删除均保留活动账本', (t) => {
+  const { root, cmd } = r1LocalGit(t);
+  const dir = path.join(root, 'ledger');
+  const bare = path.join(root, 'fixture.git');
+  const other = path.join(root, 'other');
+  cmd(root, 'init', '--bare', bare);
+  initSyncRepo({ dataDir: dir, remoteUrl: bare });
+  addMemory(dir, { summary: '本地独有的测试记忆', workspace: 'fixture' });
+  syncRepo({ dataDir: dir });
+  cmd(root, 'clone', '--branch', 'main', bare, other);
+  cmd(other, 'config', 'user.name', 'fixture');
+  cmd(other, 'config', 'user.email', 'fixture@local');
+  const pref = 'preferences.md';
+  fs.writeFileSync(path.join(dir, pref), '本地编辑\n');
+  fs.writeFileSync(path.join(other, pref), '隔离夹具编辑\n');
+  cmd(other, 'add', pref);
+  cmd(other, 'commit', '-m', 'fixture change');
+  cmd(other, 'push', 'origin', 'main');
+  const conflict = syncRepo({ dataDir: dir });
+  assert.equal(conflict.conflict, true);
+  assert.deepEqual(conflict.files, [pref]);
+  assert.equal(fs.readFileSync(path.join(dir, pref), 'utf8'), '本地编辑\n');
+  assert.equal(cmd(dir, 'status', '--porcelain'), '');
+  const row = addMemory(dir, { workspace: 'fixture', summary: '冲突后仍可追加' });
+  assert.ok(getActiveMemories(dir).some((r) => r.id === row.record.id));
+
+  // A second local fixture starts with a clean fast-forward history.
+  const fresh = path.join(root, 'fresh');
+  cmd(root, 'clone', '--branch', 'main', bare, fresh);
+  initSyncRepo({ dataDir: fresh });
+  const shard = 'memories/d-r1.jsonl';
+  const original = fs.readFileSync(path.join(fresh, shard));
+  cmd(other, 'rm', shard);
+  cmd(other, 'commit', '-m', 'remove sample shard');
+  cmd(other, 'push', 'origin', 'main');
+  assert.throws(() => syncRepo({ dataDir: fresh }), /分片/);
+  assert.deepEqual(fs.readFileSync(path.join(fresh, shard)), original);
+});
+
+test('R1 install: 拒绝目录重叠、陌生目标与目标链接；独立 Hook 使用指定账本', (t) => {
+  const root = makeTempDir('agy-r1-install-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dataDir = path.join(root, 'ledger');
+  const targetDir = path.join(root, 'plugin');
+  const untouched = path.join(root, 'other');
+  const rawTarget = root + path.sep + 'unused' + path.sep + '..' + path.sep + 'unrequested';
+  const cli = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'install.mjs'),
+    '--target', rawTarget, '--data-dir', dataDir], {
+    encoding: 'utf8', env: { ...process.env, HOME: root, USERPROFILE: root, AGY_MEMORY_HOME: dataDir },
+  });
+  assert.equal(cli.status, 1);
+  assert.equal(fs.existsSync(path.join(root, 'unrequested')), false);
+  fs.mkdirSync(untouched);
+  fs.writeFileSync(path.join(untouched, 'README.md'), '保留原文');
+  assert.throws(() => installPlugin({ targetDir: untouched, dataDir }), /清单/);
+  assert.equal(fs.readFileSync(path.join(untouched, 'README.md'), 'utf8'), '保留原文');
+  assert.throws(() => installPlugin({ targetDir: dataDir, dataDir }), /独立/);
+  installPlugin({ targetDir, dataDir });
+  const alternate = path.join(root, 'unused-ledger');
+  const r = spawnSync(process.execPath, [path.join(targetDir, 'scripts', 'hook-stop.mjs')], {
+    input: JSON.stringify({ conversationId: 'r1-test-conversation', lastUserInput: 'fixture' }),
+    encoding: 'utf8', env: { ...process.env, AGY_MEMORY_HOME: alternate, HOME: root, USERPROFILE: root,
+      AGY_BRAIN_ROOT: path.join(root, 'brain') },
+  });
+  assert.equal(r.status, 0);
+  assert.deepEqual(JSON.parse(r.stdout), {});
+  assert.equal(fs.existsSync(alternate), false);
+  assert.match(fs.readFileSync(path.join(dataDir, 'sessions.jsonl'), 'utf8'), /r1-test-conversation/);
+
+  const lib = path.join(targetDir, 'lib');
+  fs.renameSync(lib, path.join(root, 'saved-plugin-lib'));
+  fs.symlinkSync(untouched, lib, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => installPlugin({ targetDir, dataDir }), /链接|联接/);
+  assert.deepEqual(fs.readdirSync(untouched), ['README.md']);
+});
+
+test('R1 sync: 首次推送检查已从工作区移除的本机文件和 Git 认证地址', (t) => {
+  const { root, cmd } = r1LocalGit(t);
+  for (const name of ['private-log', 'credential-url']) {
+    const bare = path.join(root, name + '.git');
+    const dir = path.join(root, name);
+    cmd(root, 'init', '--bare', bare);
+    initSyncRepo({ dataDir: dir, remoteUrl: bare });
+    const privateLog = name === 'private-log';
+    const file = privateLog ? 'backup.log' : 'projects.md';
+    const previous = privateLog ? '' : fs.readFileSync(path.join(dir, file), 'utf8');
+    const synthetic = 'https://sample:FAKE_TEST_ONLY@example.invalid/repository';
+    fs.writeFileSync(path.join(dir, file), privateLog ? 'local-only fixture' : synthetic);
+    cmd(dir, 'add', '-f', file);
+    cmd(dir, 'commit', '-m', 'old fixture');
+    if (privateLog) cmd(dir, 'rm', file);
+    else {
+      fs.writeFileSync(path.join(dir, file), previous);
+      cmd(dir, 'add', file);
+    }
+    cmd(dir, 'commit', '-m', 'clean tip');
+    assert.throws(() => syncRepo({ dataDir: dir }), (e) => (privateLog ? /存在本机私有文件/ : /含有 HTTP 认证地址/).test(e.message) && !e.message.includes('FAKE_TEST_ONLY'));
+    assert.equal(cmd(bare, 'for-each-ref', 'refs/heads'), '');
+  }
+});
+
+test('R1 sync: 远端 fetch/push 超时返回固定错误，自动任务继续产出可还原冷备', async (t) => {
+  const { root, cmd } = r1LocalGit(t);
+  const dir = path.join(root, 'ledger');
+  const bare = path.join(root, 'remote.git');
+  cmd(root, 'init', '--bare', bare);
+  initSyncRepo({ dataDir: dir, remoteUrl: bare });
+  const item = addMemory(dir, { workspace: 'fixture', summary: '远端超时仍须冷备' });
+  const childProcess = (await import('node:child_process')).default;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const original = childProcess.spawnSync;
+  const previous = process.env.AGY_MEMORY_GIT_NETWORK_TIMEOUT_MS;
+  let delayed;
+  let count = 0;
+  try {
+    process.env.AGY_MEMORY_GIT_NETWORK_TIMEOUT_MS = '100';
+    childProcess.spawnSync = (bin, args, options) => {
+      if (bin === 'git' && args.includes(delayed)) {
+        assert.equal(options.timeout, 100);
+        assert.equal(options.stdio, 'ignore');
+        assert.ok(args.includes('http.lowSpeedLimit=1'));
+        count++;
+        return original(process.execPath, ['-e',
+          "process.stderr.write('FAKE_DIAGNOSTIC'); setTimeout(() => {}, 2000)"], options);
+      }
+      if (bin === 'git' && args.includes('fetch')) return { status: 0, stdout: null };
+      return original(bin, args, options);
+    };
+    syncBuiltinESMExports();
+    for (const [operation, diagnostic] of [['fetch', '拉取远端更新'], ['push', '推送远端']]) {
+      delayed = operation;
+      assert.throws(() => syncRepo({ dataDir: dir }), {
+        message: diagnostic + '超时；远端状态待下次同步核对',
+      });
+    }
+    delayed = 'fetch';
+    const r = runAutoBackup({ dataDir: dir, dest: path.join(root, 'archives') });
+    assert.equal(count, 3);
+    assert.equal(r.sync.ok, false);
+    assert.equal(r.backup.ok, true);
+    const restored = path.join(root, 'restored');
+    restoreLedger({ archivePath: r.backup.archivePath, targetDir: restored });
+    assert.ok(getActiveMemories(restored).some((row) => row.id === item.record.id));
+    assert.doesNotMatch(fs.readFileSync(r.logPath, 'utf8'), /FAKE_DIAGNOSTIC/);
+  } finally {
+    childProcess.spawnSync = original;
+    syncBuiltinESMExports();
+    if (previous === undefined) delete process.env.AGY_MEMORY_GIT_NETWORK_TIMEOUT_MS;
+    else process.env.AGY_MEMORY_GIT_NETWORK_TIMEOUT_MS = previous;
+  }
+});
+
+test('R1 backup: same-second publication, authenticated rotation and changed-content preservation', () => {
+  const root = makeTempDir();
+  try {
+    const dataDir = path.join(root, 'ledger'), dest = path.join(root, 'backups');
+    const now = new Date(2026, 4, 1, 9, 30);
+    const save = keep => backupLedger({ dataDir, dest, now, keep });
+    const first = save(5);
+    const second = save(5);
+    assert.notEqual(first.archiveName, second.archiveName);
+    const oldName = 'agy-memory-backup-20010101-000000-' + getDeviceId(dataDir) + '.tar.gz';
+    const unrelated = path.join(dest, oldName);
+    fs.writeFileSync(unrelated, 'user fixture');
+    fs.writeFileSync(first.archivePath, 'replaced fixture');
+    const last = save(1);
+    assert.deepEqual(last.rotatedRemoved, [second.archiveName]);
+    assert.equal(fs.readFileSync(unrelated, 'utf8'), 'user fixture');
+    assert.equal(fs.readFileSync(first.archivePath, 'utf8'), 'replaced fixture');
+    assert.equal(fs.statSync(last.archivePath).size, last.sizeBytes);
+    const slim = backupLedger({ dataDir, dest, now, keep: 1, slim: true });
+    assert.deepEqual(slim.rotatedRemoved, []);
+    assert.ok(fs.existsSync(last.archivePath));
+    save(1);
+    assert.ok(fs.existsSync(slim.archivePath));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('R1 backup: a slow snapshot never rotates a newer concurrent snapshot', t => {
+  const root = makeTempDir();
+  try {
+    const dataDir = path.join(root, 'ledger'), dest = path.join(root, 'backups');
+    ensureStore(dataDir);
+    const open = fs.openSync;
+    let newer, injecting = false;
+    t.mock.method(fs, 'openSync', function (file, ...args) {
+      if (!injecting && typeof file === 'string' && path.basename(file) === 'archive' &&
+          path.basename(path.dirname(file)).startsWith('.agy-staging-')) {
+        injecting = true;
+        addMemory(dataDir, { workspace: 'temp', summary: 'newer snapshot record' });
+        newer = backupLedger({ dataDir, dest, keep: 1 });
+      }
+      return open.call(fs, file, ...args);
+    });
+    const older = backupLedger({ dataDir, dest, keep: 1 });
+    assert.ok(newer);
+    assert.deepEqual(older.rotatedRemoved, []);
+    assert.ok(fs.existsSync(newer.archivePath));
+    const restored = path.join(root, 'restored');
+    restoreLedger({ archivePath: newer.archivePath, targetDir: restored });
+    assert.ok(getActiveMemories(restored).some(row => row.summary === 'newer snapshot record'));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('R1 archive: only ordinary ledger members may be materialized', async () => {
+  const { archiveMember } = await import('../lib/archive.mjs');
+  assert.deepEqual(archiveMember('./topics/笔记.md', '0', 8).parts, ['topics', '笔记.md']);
+  for (const type of ['1', '2', '3', '4', '6']) assert.throws(() => archiveMember('topics/note.md', type, 0));
+  for (const name of ['../note.md', '/note.md', 'C:note.md', 'topics/../note.md', 'topics/name:extra']) {
+    assert.throws(() => archiveMember(name, '0', 0));
+  }
+  assert.equal(archiveMember('.git/config', '0', 4).skip, true);
+});
+
+test('R1 restore: stage before publication, preserve existing ledger and fill only missing files', () => {
+  const root = makeTempDir();
+  try {
+    const dataDir = path.join(root, 'ledger'), dest = path.join(root, 'backups');
+    const targetDir = path.join(root, 'restored');
+    ensureStore(dataDir);
+    fs.mkdirSync(path.join(dataDir, '.git'));
+    fs.writeFileSync(path.join(dataDir, '.git', 'config'), 'synthetic Git metadata');
+    fs.writeFileSync(path.join(dataDir, 'debug.log'), 'synthetic diagnostic');
+    fs.writeFileSync(path.join(dataDir, '.env'), 'synthetic configuration');
+    const state = path.join(dataDir, 'state.json');
+    fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state)), token: 'synthetic-old-state' }));
+    fs.writeFileSync(path.join(dataDir, 'custom-note.md'), 'notes');
+    const { archivePath } = backupLedger({ dataDir, dest });
+    assert.throws(() => backupLedger({ dataDir, dest: path.join(dataDir, 'nested') }));
+    restoreLedger({ archivePath, targetDir });
+    for (const name of ['.git', '.env', 'debug.log', '.agy-backup-owner']) assert.equal(fs.existsSync(path.join(targetDir, name)), false);
+    assert.doesNotMatch(fs.readFileSync(path.join(targetDir, 'state.json'), 'utf8'), /synthetic-old-state/);
+    assert.match(fs.readFileSync(state, 'utf8'), /synthetic-old-state/);
+    const wrongSource = path.join(root, 'documents');
+    fs.mkdirSync(wrongSource);
+    fs.writeFileSync(path.join(wrongSource, 'private.txt'), 'fixture');
+    assert.throws(() => runAutoBackup({ dataDir: wrongSource, dest, skipSync: true }));
+    assert.deepEqual(fs.readdirSync(wrongSource), ['private.txt']);
+    const original = fs.readFileSync(path.join(targetDir, 'preferences.md'));
+    fs.writeFileSync(path.join(targetDir, 'preferences.md'), 'later local data');
+    fs.unlinkSync(path.join(targetDir, 'custom-note.md'));
+    assert.throws(() => restoreLedger({ archivePath, targetDir, force: true }), /现有账本/);
+    assert.equal(fs.readFileSync(path.join(targetDir, 'preferences.md'), 'utf8'), 'later local data');
+    assert.equal(fs.existsSync(path.join(targetDir, 'custom-note.md')), false);
+    fs.writeFileSync(path.join(targetDir, 'preferences.md'), original);
+    restoreLedger({ archivePath, targetDir, force: true });
+    assert.equal(fs.readFileSync(path.join(targetDir, 'custom-note.md'), 'utf8'), 'notes');
+    const incomplete = path.join(root, 'incomplete.tar.gz');
+    fs.writeFileSync(incomplete, fs.readFileSync(archivePath).subarray(0, 72));
+    const fresh = path.join(root, 'unpublished');
+    assert.throws(() => restoreLedger({ archivePath: incomplete, targetDir: fresh }));
+    assert.equal(fs.existsSync(fresh), false);
+    const link = path.join(root, 'alias');
+    fs.symlinkSync(targetDir, link, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.throws(() => restoreLedger({ archivePath, targetDir: link, force: true }));
+    assert.throws(() => backupLedger({ dataDir, dest: link }));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('R1 cloud: only confirmed objects rotate, remote and diagnostic inputs stay bounded', () => {
+  const root = makeTempDir();
+  try {
+    const dataDir = path.join(root, 'ledger'), dest = path.join(root, 'backups');
+    const old = backupLedger({ dataDir, dest, now: new Date(2026, 4, 1) });
+    const fresh = backupLedger({ dataDir, dest, now: new Date(2026, 4, 2) });
+    const makeItem = file => ({ Name: file.archiveName, Path: file.archiveName,
+      Hashes: { MD5: file.archiveName.split('.').at(-3) } });
+    const calls = [];
+    const cloud = (items, opts = {}) => syncBackupToRclone({
+      dataDir, remote: 'fixture:Archives', localArchivePath: fresh.archivePath, keepFull: 1,
+      execRclone: (_bin, args) => {
+        calls.push(args);
+        if (args[0] === 'about') return { status: 0, stdout: '{}' };
+        if (args[0] === 'lsjson') return { status: 0, stdout: JSON.stringify(items) };
+        return { status: 0 };
+      }, ...opts,
+    });
+    const item = makeItem(old);
+    const slim = backupLedger({ dataDir, dest, now: new Date(2026, 3, 30), slim: true });
+    const result = cloud([makeItem(slim), item, makeItem(fresh)]);
+    assert.deepEqual(result.rotatedRemoved, [old.archiveName]);
+    assert.deepEqual(cloud([makeItem(fresh), item], { localArchivePath: old.archivePath }).rotatedRemoved, []);
+    assert.ok(calls.some(args => args[0] === 'copyto' && args.includes('--immutable')));
+    assert.deepEqual(cloud([{ ...item, Hashes: { MD5: 'changed' } }, makeItem(fresh)]).rotatedRemoved, []);
+    assert.deepEqual(cloud([item, item, makeItem(fresh)]).rotatedRemoved, []);
+    assert.deepEqual(cloud([item]).rotatedRemoved, []);
+    const before = calls.length;
+    for (const remote of ['-option:folder', 'fixture:../other', 'fixture:folder?token=marker', 'C:relative']) {
+      assert.throws(() => cloud([], { remote }));
+    }
+    assert.equal(calls.length, before);
+    assert.throws(() => cloud([], { localArchiveName: '../name' }));
+    const wrong = path.join(root, fresh.archiveName);
+    fs.writeFileSync(wrong, 'unrelated local document');
+    const copies = calls.filter(args => args[0] === 'copyto').length;
+    assert.throws(() => cloud([], { localArchivePath: wrong }));
+    assert.equal(calls.filter(args => args[0] === 'copyto').length, copies);
+    assert.throws(() => buildScheduleHint({ dest, dataDir, rcloneRemote: 'fixture:name"quoted' }));
+    const marker = 'synthetic-private-marker';
+    const auto = runAutoBackup({ dataDir, dest, skipSync: true, rcloneRemote: 'fixture:Archives',
+      execRclone: () => ({ status: 1, stderr: marker }) });
+    assert.equal(auto.cloud.ok, false);
+    assert.ok(!JSON.stringify(auto).includes(marker));
+    assert.ok(!fs.readFileSync(auto.logPath, 'utf8').includes(marker));
+    const bad = runAutoBackup({ dataDir, dest, skipSync: true, rcloneRemote: 'fixture:path?token=' + marker,
+      execRclone: () => { throw new Error(marker); } });
+    assert.ok(!JSON.stringify(bad).includes(marker));
+    assert.ok(!fs.readFileSync(bad.logPath, 'utf8').includes(marker));
+    const settings = text => parseWindowsSystemProxy('ProxyEnable REG_DWORD 1\nProxyServer REG_SZ ' + text);
+    assert.equal(settings('http://test:p=x@localhost:9999').HTTP_PROXY, 'http://test:p=x@localhost:9999');
+    assert.deepEqual(settings('file:///fixture'), {});
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('R1 redteam: 正常中文安全讨论与布尔配置不被误拒，真凭据仍被拒写且允许遗忘含敏感词旧记忆', () => {
+  const dir = makeTempDir('agy-r1-redteam-redact-');
+  ensureStore(dir);
+
+  const safeSamples = [
+    '密钥：独立于 secrets.json',
+    '口令：单口令 AES-256-GCM 加密保险箱',
+    '密码：严禁落盘，仅内存态持有',
+    'token: 零 Token 采集器巡检',
+    '使用 secret: true 开启脱敏模式',
+  ];
+  for (const s of safeSamples) {
+    const res = addMemory(dir, { workspace: 'demo', summary: s });
+    assert.equal(res.ok, true);
+    assert.equal(res.record.summary, s);
+  }
+  const prefRes = upsertPreference(dir, { summary: '使用 secret: true 开启脱敏', detail: '密钥：独立于 secrets.json' });
+  assert.equal(prefRes.ok, true);
+  const topicRes = writeTopic(dir, { name: '安全设计备忘', content: '口令：单口令 AES-256-GCM 加密保险箱' });
+  assert.equal(topicRes.ok, true);
+
+  // 真凭据仍被严格拒写
+  assert.throws(() => addMemory(dir, { workspace: 'demo', summary: 'password=sample_private_value' }), /凭据/);
+  assert.throws(() => addMemory(dir, { workspace: 'demo', summary: '密码：MyP@ssw0rd123' }), /凭据/);
+  assert.throws(() => addMemory(dir, { workspace: 'demo', summary: 'ghp_' + 'x'.repeat(24) }), /凭据/);
+  assert.throws(() => writeTopic(dir, { name: 'bad', content: '口令：abc12345_secret' }), /凭据/);
+
+  // 历史账本含敏感词的旧记忆，仍允许按 query 遗忘（仅对落盘 reason 拦截凭据）
+  fs.appendFileSync(
+    path.join(dir, 'memories.jsonl'),
+    JSON.stringify({ id: 'legacy-secret-1', ts: '2026-11-01T10:00:00+08:00', workspace: 'old', summary: 'token=legacy_secret_999' }) + '\n'
+  );
+  const fg = forgetMemory(dir, { query: 'token=legacy_secret_999', reason: '清理历史遗留记录' });
+  assert.equal(fg.ok, true);
+  assert.equal(fg.record.forgotten, true);
+  assert.equal(getActiveMemories(dir).some((m) => m.id === 'legacy-secret-1'), false);
+  assert.throws(() => forgetMemory(dir, { id: 'legacy-secret-1', undo: true, reason: 'token=legacy_secret_999' }), /凭据/);
+});
+
+test('R1 redteam: MCP 工具业务校验错误透出脱敏说明，系统级 errno 错误保持固定文案', () => {
+  const dir = makeTempDir('agy-r1-redteam-mcp-');
+  const req = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: {
+      name: 'memory_remember',
+      arguments: {
+        summary: '尝试替代不存在的旧记忆',
+        supersedes: 'mem-not-exist-000',
+      },
+    },
+  });
+  const child = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
+    env: { ...process.env, AGY_MEMORY_HOME: dir },
+    input: req + '\n',
+    encoding: 'utf8',
+    timeout: 8000,
+  });
+  assert.equal(child.status, 0);
+  const resp = JSON.parse(child.stdout.trim()).result;
+  assert.equal(resp.isError, true);
+  assert.match(resp.content[0].text, /未找到要替代的旧记忆 ID/);
+
+  // 模拟带系统 errno 的路径错误不透出底层细节
+  const badPathReq = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'memory_recall', arguments: { query: 'test' } },
+  });
+  const linkDir = path.join(dir, 'topics');
+  const targetOutside = makeTempDir('agy-outside-');
+  fs.mkdirSync(targetOutside, { recursive: true });
+  fs.symlinkSync(targetOutside, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+  const errChild = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
+    env: { ...process.env, AGY_MEMORY_HOME: dir },
+    input: badPathReq + '\n',
+    encoding: 'utf8',
+    timeout: 8000,
+  });
+  assert.equal(errChild.status, 0);
+  const errResp = JSON.parse(errChild.stdout.trim()).result;
+  assert.equal(errResp.isError, true);
+  assert.doesNotMatch(errResp.content[0].text, /agy-outside-/);
+});
+
+test('R2 forget: sensitive legacy references remain selectable without copying them to a shard or response', () => {
+  const dir = makeTempDir();
+  ensureStore(dir);
+  const id = 'ghp_' + 'legacyFixtureValue'.repeat(2);
+  const summary = 'token=fixture_old_detail';
+  const legacy = path.join(dir, 'memories.jsonl');
+  const previousTime = new Date(Date.now() + 60000).toISOString();
+  const records = [
+    { id, summary, workspace: 'old' },
+    { id: 'unrelated', summary: 'independent', workspace: 'old' },
+    { type: 'unforget', targetId: id, ts: previousTime },
+  ];
+  const bytes = records.map(v => JSON.stringify(v)).join('\n') + '\n';
+  fs.writeFileSync(legacy, bytes);
+  const candidates = forgetMemory(dir, { query: 'old' });
+  assert.equal(candidates.ambiguous, true);
+  assert.equal(JSON.stringify(candidates).includes(id), false);
+  assert.equal(JSON.stringify(candidates).includes('fixture_old_detail'), false);
+  const handle = candidates.candidates.find(candidate => candidate.id !== 'unrelated').id;
+  assert.match(handle, /^mem-private-[\da-f]{64}$/);
+  const forgotten = forgetMemory(dir, { query: summary });
+  assert.equal(forgotten.record.id, handle);
+  assert.equal(forgotten.record.forgotten, true);
+  assert.ok(Date.parse(forgotten.tombstone.ts) > Date.parse(previousTime));
+  const restored = forgetMemory(dir, { id: handle, undo: true });
+  assert.equal(restored.record.id, handle);
+  assert.equal(restored.record.forgotten, false);
+  assert.ok(getActiveMemories(dir).some(row => row.id === handle));
+  assert.equal(forgetMemory(dir, { id }).record.forgotten, true);
+  assert.deepEqual(getActiveMemories(dir).map(row => row.id), ['unrelated']);
+  const shard = fs.readFileSync(path.join(dir, 'memories', getDeviceId(dir) + '.jsonl'), 'utf8');
+  assert.ok(!shard.includes(id) && !shard.includes('fixture_old_detail'));
+  assert.ok(!JSON.stringify([forgotten, restored]).includes('fixture_old_detail'));
+  assert.equal(fs.readFileSync(legacy, 'utf8'), bytes);
+});
+
+test('R2 MCP returns reviewed business messages and suppresses uncoded runtime error text', async () => {
+  const { pathToFileURL } = await import('node:url');
+  const dir = makeTempDir();
+  ensureStore(dir);
+  const badId = 'private-search-fixture';
+  const call = (id, name, args) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call',
+    params: { name, arguments: args } });
+  const run = (line, preloads = []) => {
+    const child = spawnSync(process.execPath, [...preloads, path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
+      env: { ...process.env, AGY_MEMORY_HOME: dir }, input: line + '\n', encoding: 'utf8', timeout: 5000,
+    });
+    assert.equal(child.status, 0);
+    return JSON.parse(child.stdout).result.content[0].text;
+  };
+  const validation = run(call(1, 'memory_remember', { summary: 'fixture', supersedes: badId }));
+  assert.match(validation, /未找到要替代的旧记忆 ID/);
+  assert.ok(!validation.includes(badId));
+  const preload = path.join(dir, 'fault.mjs');
+  fs.writeFileSync(preload, [
+    "import fs from 'node:fs';",
+    'const read = fs.readFileSync;',
+    'fs.readFileSync = function(file, ...args) {',
+    "  if (String(file).endsWith('preferences.md')) throw new Error('opaque-runtime-fixture');",
+    '  return read.call(this, file, ...args);',
+    '};',
+  ].join('\n'));
+  const diagnostic = run(call(2, 'memory_recall', {}), ['--import', pathToFileURL(preload).href]);
+  assert.equal(diagnostic, '执行失败，请检查账本及输入参数');
+  const missing = path.join(dir, 'absent-preferences-fixture.md');
+  const nativeFault = fs.readFileSync(preload, 'utf8').replace(
+    "throw new Error('opaque-runtime-fixture')",
+    'return read.call(this, ' + JSON.stringify(missing) + ', ...args)'
+  );
+  fs.writeFileSync(preload, nativeFault);
+  const systemError = run(call(3, 'memory_recall', {}), ['--import', pathToFileURL(preload).href]);
+  assert.equal(systemError, '执行失败，请检查账本及输入参数');
 });

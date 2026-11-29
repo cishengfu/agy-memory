@@ -34,8 +34,8 @@ async function main() {
     } else {
       finishHook({});
     }
-  } catch (err) {
-    process.stderr.write(`[agy-memory:SessionStart] ${err?.message || err}\n`);
+  } catch {
+    process.stderr.write(`[agy-memory:SessionStart] 处理失败\n`);
     finishHook({});
   }
 }

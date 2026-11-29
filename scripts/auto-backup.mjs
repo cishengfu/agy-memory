@@ -2,11 +2,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ordinaryFile, checkedPath } from '../lib/fs-safe.mjs';
+import { redactFields, redactText } from '../lib/redact.mjs';
 import { syncBackupToRclone } from '../lib/cloud.mjs';
 import { ensureStore, getDataDir } from '../lib/store.mjs';
 import { formatLocalISO } from '../lib/workspace.mjs';
 import { syncRepo } from './sync.mjs';
-import { backupLedger } from './backup.mjs';
+import { backupLedger, checkBackupSource } from './backup.mjs';
 
 /**
  * 无人值守自动备份主流程：
@@ -32,7 +34,7 @@ import { backupLedger } from './backup.mjs';
  * }} opts
  */
 export function runAutoBackup(opts = {}) {
-  const dataDir = opts.dataDir ? path.resolve(opts.dataDir) : getDataDir();
+  const dataDir = checkBackupSource(opts.dataDir || getDataDir());
   const dest = String(opts.dest || '').trim();
   if (!dest) {
     throw new Error('请通过 --dest 指定冷备份输出目录');
@@ -46,13 +48,13 @@ export function runAutoBackup(opts = {}) {
   const warnings = [];
   let syncSummary = { attempted: false, ok: false, skipped: true };
 
-  if (!skipSync && fs.existsSync(path.join(dataDir, '.git'))) {
+  if (!skipSync && fs.existsSync(checkedPath(dataDir, '.git'))) {
     syncSummary = { attempted: true, ok: false, skipped: false };
     try {
       const sRes = syncRepo({ dataDir, branch });
       if (sRes.conflict) {
-        warnings.push(sRes.hint || 'Git 同步存在冲突，已跳过推送');
-        syncSummary = { attempted: true, ok: false, conflict: true, files: sRes.files || [] };
+        warnings.push('Git 同步存在冲突，已跳过推送');
+        syncSummary = { attempted: true, ok: false, conflict: true, files: (sRes.files || []).map(file => redactText(file)) };
       } else {
         syncSummary = {
           attempted: true,
@@ -62,8 +64,8 @@ export function runAutoBackup(opts = {}) {
         };
       }
     } catch (err) {
-      warnings.push(`Git 同步异常（已继续执行本地冷备份）：${err?.message || err}`);
-      syncSummary = { attempted: true, ok: false, error: err?.message || String(err) };
+      warnings.push('Git 同步异常，已继续执行本地冷备份');
+      syncSummary = { attempted: true, ok: false, error: 'Git 同步失败' };
     }
   }
 
@@ -110,9 +112,9 @@ export function runAutoBackup(opts = {}) {
         ...(cRes.reason ? { reason: cRes.reason } : {}),
       };
     } catch (err) {
-      const msg = err?.message || String(err);
+      const msg = '云端操作失败，请检查远端、认证和配额';
       warnings.push(`云盘(rclone)备份异常（不影响本地与 Git 备份）：${msg}`);
-      cloudSummary = { attempted: true, ok: false, remote: rcloneRemote, error: msg };
+      cloudSummary = { attempted: true, ok: false, remote: '', error: msg };
     }
   }
 
@@ -132,7 +134,7 @@ export function runAutoBackup(opts = {}) {
   };
 
   try {
-    fs.appendFileSync(path.join(dataDir, 'backup.log'), JSON.stringify(logEntry) + '\n', 'utf8');
+    fs.appendFileSync(ordinaryFile(checkedPath(dataDir, 'backup.log')), JSON.stringify(redactFields(logEntry)) + '\n', { mode: 0o600 });
   } catch {
     // 日志写入失败不影响备份成功结果
   }
@@ -187,7 +189,7 @@ if (isMain) {
       }
     }
   } catch (err) {
-    console.error(`[agy-memory:auto-backup] ${err?.message || err}`);
+    console.error('[agy-memory:auto-backup] 自动备份失败，请检查账本、备份位置及权限');
     process.exit(1);
   }
 }
