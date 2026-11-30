@@ -31,6 +31,7 @@ const state = {
   selectedTopicSlug: '',
   topicDetail: null,
   auditReport: null,
+  lastAuditTime: '',
   loading: true,
   auditLoading: false,
   error: '',
@@ -63,6 +64,16 @@ function formatShortTime(raw) {
     return `${s.slice(0, 10)} ${s.slice(11, 16)}`;
   }
   return s.slice(0, 16);
+}
+
+/**
+ * 格式化本地 24 小时制时钟时间（HH:mm:ss），用于展示最近一次体检完成时刻。
+ * @param {Date} [date]
+ * @returns {string}
+ */
+function formatClockTime(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function extractPayload(res) {
@@ -178,14 +189,45 @@ async function openTopic(nameOrSlug) {
   renderContent();
 }
 
-async function runAudit() {
+async function runAudit(opts = {}) {
+  if (state.auditLoading) return;
+  const manual = Boolean(opts?.manual);
   state.auditLoading = true;
   renderContent();
   try {
     const report = await callAppTool('memory_ui_audit', {
       ...(state.workspace ? { workspace: state.workspace } : {}),
     });
+    if (!report) {
+      throw new Error('体检结果为空');
+    }
     state.auditReport = report;
+    state.lastAuditTime = formatClockTime();
+    if (manual) {
+      const s = report.summary || {};
+      const d = report.details || {};
+      const maxChars = s.maxChars || 3200;
+      const pct = Math.min(100, Math.round(((s.injectedChars || 0) / maxChars) * 100));
+      const issueCount =
+        (s.staleCount || 0) +
+        (s.duplicateCount || 0) +
+        (s.danglingCount || 0) +
+        (s.forkCount || 0) +
+        (s.longChainCount || 0) +
+        (s.brokenLinkCount || 0) +
+        (s.orphanTopicCount || 0) +
+        (s.aliasConflictCount || 0) +
+        (s.oversizedTopicCount || 0) +
+        (s.parseErrorTopicCount || 0) +
+        (s.missingSourceTopicCount || 0) +
+        (d.longMemSummaries || []).length +
+        (d.longProjectDetails || []).length;
+      if (issueCount > 0) {
+        showToast(`体检完成（${state.lastAuditTime}）：预算 ${pct}% · 发现 ${issueCount} 项提示`);
+      } else {
+        showToast(`体检完成（${state.lastAuditTime}）：账本清爽健康（预算 ${pct}%）`);
+      }
+    }
   } catch (err) {
     showToast(err?.message || '运行体检失败');
   } finally {
@@ -289,7 +331,7 @@ function mountShell() {
 
   document.getElementById('btn-refresh')?.addEventListener('click', () => {
     loadSnapshot();
-    if (state.activeTab === 'audit') runAudit();
+    if (state.activeTab === 'audit') runAudit({ manual: true });
   });
 
   document.getElementById('search-input')?.addEventListener('input', (e) => {
@@ -380,7 +422,7 @@ function mountShell() {
     }
 
     if (action === 'run-audit') {
-      await runAudit();
+      await runAudit({ manual: true });
       return;
     }
 
@@ -688,7 +730,7 @@ function renderAuditTab() {
     <div class="toolbar" style="justify-content:space-between;">
       <div class="meta-row">
         <strong>零 LLM 清醒梦体检</strong>
-        <span class="brand-sub">${state.workspace ? `当前范围：${escapeHtml(state.workspace)}` : '当前范围：全工作区'}</span>
+        <span class="brand-sub">${state.workspace ? `当前范围：${escapeHtml(state.workspace)}` : '当前范围：全工作区'}${state.lastAuditTime ? ` · 上次体检：${escapeHtml(state.lastAuditTime)}` : ''}</span>
       </div>
       <div class="meta-row">
         ${
@@ -715,6 +757,32 @@ function renderAuditTab() {
   const fillCls = s.hasTruncation || pct >= 95 ? 'danger' : pct >= 75 ? 'warn' : '';
 
   const issueCards = [];
+  if ((d.longProjectDetails || []).length > 0) {
+    issueCards.push(`
+      <div class="card">
+        <div class="card-title">项目地图细节偏长 (${d.longProjectDetails.length})</div>
+        ${d.longProjectDetails
+          .map(
+            (p) =>
+              `<div class="card-detail">• [${escapeHtml(p.workspace)}] 细节 ${p.length} 字（建议 ≤ 220 字，把细节沉入记忆流）</div>`
+          )
+          .join('')}
+      </div>
+    `);
+  }
+  if ((d.longMemSummaries || []).length > 0) {
+    issueCards.push(`
+      <div class="card">
+        <div class="card-title">偏长记忆摘要 (${d.longMemSummaries.length})</div>
+        ${d.longMemSummaries
+          .map(
+            (m) =>
+              `<div class="card-detail">• <span class="mono">${escapeHtml(m.id)}</span> [${escapeHtml(m.workspace)}]（${m.length} 字）：${escapeHtml(m.summary)}</div>`
+          )
+          .join('')}
+      </div>
+    `);
+  }
   if ((d.staleProjects || []).length > 0) {
     issueCards.push(`
       <div class="card">
