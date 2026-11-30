@@ -706,7 +706,7 @@ test('compact & PreInvocation: 常规轮次零注入，命中 /compact、步数�
     });
     assert.deepEqual(JSON.parse(r2.stdout), {});
 
-    // 2. 显式 /compact 触发一次重注且 <= 1800 字符；同轮再次调用不再重复注入
+    // 2. 显式 /compact 触发一次重注且 <= 2600 字符；同轮再次调用不再重复注入
     const rCompact1 = runHook({
       conversationId: 'conv-c1',
       invocationNum: 3,
@@ -718,7 +718,7 @@ test('compact & PreInvocation: 常规轮次零注入，命中 /compact、步数�
     const parsedCompact1 = JSON.parse(rCompact1.stdout);
     const reinjectMsg = parsedCompact1.injectSteps?.[0]?.systemMessage?.systemMessage || '';
     assert.match(reinjectMsg, /AGY-Memory 压缩后记忆重注/);
-    assert.ok(reinjectMsg.length > 0 && reinjectMsg.length <= 1800);
+    assert.ok(reinjectMsg.length > 0 && reinjectMsg.length <= 2600);
 
     const rCompactDup = runHook({
       conversationId: 'conv-c1',
@@ -1975,7 +1975,7 @@ test('inject V2.2: 25 条偏好超预算压测下保住最新偏好、严守预�
       conversationId: 'conv-pref-25',
       workspacePaths: ['C:\\work\\demo'],
     });
-    assert.ok(ctx.length > 0 && ctx.length <= 3200);
+    assert.ok(ctx.length > 0 && ctx.length <= 4500);
     assert.doesNotMatch(ctx, /\.\.\.（已截断）/);
     assert.match(ctx, /超量偏好条目-25/);
     assert.match(ctx, /另有 \d+ 条偏好，按需调用 memory_recall 查看/);
@@ -1984,7 +1984,7 @@ test('inject V2.2: 25 条偏好超预算压测下保住最新偏好、严守预�
       conversationId: 'conv-pref-25',
       workspacePaths: ['C:\\work\\demo'],
     });
-    assert.ok(compactCtx.length > 0 && compactCtx.length <= 1800);
+    assert.ok(compactCtx.length > 0 && compactCtx.length <= 2600);
     assert.doesNotMatch(compactCtx, /\.\.\.（已截断）/);
     assert.match(compactCtx, /超量偏好条目-25/);
     assert.match(compactCtx, /另有 \d+ 条偏好，按需调用 memory_recall 查看/);

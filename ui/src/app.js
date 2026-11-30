@@ -206,7 +206,7 @@ async function runAudit(opts = {}) {
     if (manual) {
       const s = report.summary || {};
       const d = report.details || {};
-      const maxChars = s.maxChars || 3200;
+      const maxChars = s.maxChars || 4500;
       const pct = Math.min(100, Math.round(((s.injectedChars || 0) / maxChars) * 100));
       const issueCount =
         (s.staleCount || 0) +
