@@ -207,7 +207,10 @@ async function runAudit(opts = {}) {
       const s = report.summary || {};
       const d = report.details || {};
       const maxChars = s.maxChars || 4500;
+      const compactMax = s.compactMaxChars || 2600;
       const pct = Math.min(100, Math.round(((s.injectedChars || 0) / maxChars) * 100));
+      const compactPct = Math.min(100, Math.round(((s.compactChars || 0) / compactMax) * 100));
+      const compactWarn = s.compactHasTruncation || compactPct >= 85 ? 1 : 0;
       const issueCount =
         (s.staleCount || 0) +
         (s.duplicateCount || 0) +
@@ -221,7 +224,9 @@ async function runAudit(opts = {}) {
         (s.parseErrorTopicCount || 0) +
         (s.missingSourceTopicCount || 0) +
         (d.longMemSummaries || []).length +
-        (d.longProjectDetails || []).length;
+        (d.longProjectDetails || []).length +
+        (d.sectionOverflows || []).length +
+        compactWarn;
       if (issueCount > 0) {
         showToast(`体检完成（${state.lastAuditTime}）：预算 ${pct}% · 发现 ${issueCount} 项提示`);
       } else {
@@ -752,11 +757,25 @@ function renderAuditTab() {
 
   const s = state.auditReport.summary || {};
   const d = state.auditReport.details || {};
-  const maxChars = s.maxChars || 3200;
+  const maxChars = s.maxChars || 4500;
   const pct = Math.min(100, Math.round(((s.injectedChars || 0) / maxChars) * 100));
   const fillCls = s.hasTruncation || pct >= 95 ? 'danger' : pct >= 75 ? 'warn' : '';
+  const compactMax = s.compactMaxChars || 2600;
+  const compactPct = Math.min(100, Math.round(((s.compactChars || 0) / compactMax) * 100));
+  const compactFillCls = s.compactHasTruncation || compactPct >= 95 ? 'danger' : compactPct >= 75 ? 'warn' : '';
 
   const issueCards = [];
+  if ((d.sectionOverflows || []).length > 0) {
+    issueCards.push(`
+      <div class="card">
+        <div class="card-title">子板块路标已触顶省略 (${d.sectionOverflows.length})</div>
+        ${d.sectionOverflows
+          .map((o) => `<div class="card-detail">• ${escapeHtml(o.detail)}</div>`)
+          .join('')}
+        <div class="card-detail" style="margin-top:4px;opacity:0.8;">可先归档旧条目，或在 ~/.agy-memory/config.json 中按需调整上限</div>
+      </div>
+    `);
+  }
   if ((d.longProjectDetails || []).length > 0) {
     issueCards.push(`
       <div class="card">
@@ -863,10 +882,15 @@ function renderAuditTab() {
     ${headerBar}
     <div class="card" style="margin-bottom:10px;">
       <div class="card-head">
-        <strong>SessionStart 开场注入预算</strong>
+        <strong>SessionStart 开场注入预算${s.hasConfigOverride ? ' <span class="badge badge-accent">自定义预算</span>' : ''}</strong>
         <span class="badge ${fillCls === 'danger' ? 'badge-danger' : fillCls === 'warn' ? 'badge-warn' : 'badge-ok'}">${s.injectedChars || 0} / ${maxChars} 字符（${pct}%）${s.hasTruncation ? ' · 存在截断' : ''}</span>
       </div>
       <div class="progress-track"><div class="progress-fill ${fillCls}" style="width:${pct}%"></div></div>
+      <div class="card-head" style="margin-top:8px;">
+        <strong>/compact 压缩重注预算</strong>
+        <span class="badge ${compactFillCls === 'danger' ? 'badge-danger' : compactFillCls === 'warn' ? 'badge-warn' : 'badge-ok'}">${s.compactChars || 0} / ${compactMax} 字符（${compactPct}%）${s.compactHasTruncation ? ' · 存在截断' : ''}</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill ${compactFillCls}" style="width:${compactPct}%"></div></div>
     </div>
     <div class="audit-grid">
       <div class="metric-box"><div class="metric-val">${s.activeCount ?? 0}</div><div class="metric-lbl">活跃记忆</div></div>

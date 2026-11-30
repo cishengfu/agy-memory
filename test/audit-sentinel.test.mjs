@@ -11,9 +11,15 @@ import {
   AUDIT_REMINDER_INTERVAL_DAYS,
   AUDIT_REMINDER_MIN_MEMORIES_IF_NEVER_AUDITED,
   buildSessionStartContext,
+  DEFAULT_COMPACT_MAX_CHARS,
+  DEFAULT_SESSION_MAX_CHARS,
   evaluateAuditReminder,
+  MAX_SAFE_COMPACT_CHARS,
+  MAX_SAFE_SESSION_CHARS,
+  resolveInjectBudgets,
 } from '../lib/inject.mjs';
 import { addMemory, ensureStore, markAuditCompleted, markOnboardingShown, readState } from '../lib/store.mjs';
+import { writeTopic } from '../lib/topics.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -157,4 +163,86 @@ test('auditMemories 保持严格只读，而 MCP memory_audit 与 SessionStart H
   assert.equal(hookClean.status, 0, hookClean.stderr);
   const out2 = JSON.parse(hookClean.stdout).injectSteps[0].systemMessage.systemMessage;
   assert.doesNotMatch(out2, /\[清醒梦哨兵\]/);
+});
+
+test('清醒梦监控：/compact 重注撞线或截断时 auditMemories 与哨兵均能精准检出', (t) => {
+  const dir = makeTempDir(t);
+  ensureStore(dir);
+  markAuditCompleted(dir, new Date('2026-11-30T10:00:00+08:00'));
+
+  for (let i = 1; i <= 6; i++) {
+    addMemory(dir, {
+      workspace: 'ws-compact',
+      summary: `第 ${i} 条用于撑满压缩重注的记忆摘要内容，验证截断与高水位告警逻辑是否精准命中`,
+      category: 'lesson',
+    });
+  }
+  // 将 compactMaxChars 配小（800，处于安全下限内）触发 /compact 截断，同时开场 4500 仍宽裕
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ compactMaxChars: 800 }), 'utf8');
+
+  const report = auditMemories(dir, { now: new Date('2026-11-30T12:00:00+08:00') });
+  assert.equal(report.summary.compactMaxChars, 800);
+  assert.equal(report.summary.compactHasTruncation, true);
+  assert.match(report.markdown, /`\/compact` 重注实测占用/);
+  assert.ok(report.details.tips.some((tip) => tip.includes('/compact')));
+
+  const ctx = buildSessionStartContext(dir, {
+    cwd: 'ws-compact',
+    includeAuditReminder: true,
+    now: new Date('2026-11-30T12:00:00+08:00'),
+  });
+  assert.match(ctx, /\[清醒梦哨兵\]/);
+  assert.match(ctx, /压缩重注已触发截断/);
+});
+
+test('清醒梦监控：跨区主题超 8 条触发子板块溢出告警并点名提示', (t) => {
+  const dir = makeTempDir(t);
+  ensureStore(dir);
+  markAuditCompleted(dir, new Date('2026-11-30T10:00:00+08:00'));
+
+  for (let i = 1; i <= 10; i++) {
+    writeTopic(dir, {
+      name: `专题-${i}`,
+      content: `跨工作区专题正文 ${i}（来源:[ws-${i}]）`,
+      workspaces: [`ws-${i}`],
+    });
+  }
+
+  const report = auditMemories(dir, { now: new Date('2026-11-30T12:00:00+08:00') });
+  assert.equal(report.summary.sectionOverflowCount, 1);
+  assert.equal(report.details.sectionOverflows[0].section, 'topics');
+  assert.equal(report.details.sectionOverflows[0].omitted, 2);
+  assert.match(report.markdown, /子板块路标溢出：跨区主题\(省略2条\)/);
+
+  const ctx = buildSessionStartContext(dir, {
+    cwd: 'ws-1',
+    includeAuditReminder: true,
+    now: new Date('2026-11-30T12:00:00+08:00'),
+  });
+  assert.match(ctx, /\[清醒梦哨兵\]/);
+  assert.match(ctx, /跨区主题路标已出现省略/);
+});
+
+test('预算配置 config.json：支持安全硬顶钳制、显式覆盖优先，且损坏时无感回退默认值', (t) => {
+  const dir = makeTempDir(t);
+  ensureStore(dir);
+
+  // 1. 超出安全硬顶的值自动钳制到 MAX_SAFE_*
+  fs.writeFileSync(
+    path.join(dir, 'config.json'),
+    JSON.stringify({ sessionMaxChars: 99999, compactMaxChars: 99999, topicLimit: 999 }),
+    'utf8'
+  );
+  const clamped = resolveInjectBudgets(dir);
+  assert.equal(clamped.hasConfigOverride, true);
+  assert.equal(clamped.sessionMaxChars, MAX_SAFE_SESSION_CHARS);
+  assert.equal(clamped.compactMaxChars, MAX_SAFE_COMPACT_CHARS);
+  assert.equal(clamped.topicLimit, 20);
+
+  // 2. 损坏 JSON 时不抛错、回退默认值
+  fs.writeFileSync(path.join(dir, 'config.json'), '{bad json', 'utf8');
+  const fallback = resolveInjectBudgets(dir);
+  assert.equal(fallback.hasConfigOverride, false);
+  assert.equal(fallback.sessionMaxChars, DEFAULT_SESSION_MAX_CHARS);
+  assert.equal(fallback.compactMaxChars, DEFAULT_COMPACT_MAX_CHARS);
 });

@@ -147,3 +147,5 @@
   不需要。它基于原生 MCP App 标准，前端已预打包为单文件 `ui/dashboard.html`，通过宿主与 Stdio MCP 通信，**零常驻进程、零端口占用**。
 - **Q4：新设备如何接入同一份私有记忆库？**  
   先在新设备安装 `agy-memory` 插件，将 `~/.agy-memory` 与你的私有 Git 仓绑定（或直接 `git clone <你的私有仓库URL> ~/.agy-memory` 后运行一次 `node scripts/sync.mjs init`），新设备会自动生成自己独立的 `deviceId` 分片并无缝合并已有历史。
+- **Q5：如果未来项目或主题攒得很多，哨兵提示预算紧或子板块省略了怎么办？**  
+  先按 `memory_audit` 提示清理或合并已结项旧条目；若确认都是必要内容，可在 `~/.agy-memory/config.json`（不进 Git 同步）按需设置 `sessionMaxChars`（上限 6500）、`compactMaxChars`（上限 4000）或 `topicLimit`（上限 20）等可选覆盖，无需改插件源码。
