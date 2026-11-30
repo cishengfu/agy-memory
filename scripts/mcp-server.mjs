@@ -9,6 +9,7 @@ import {
   ensureStore,
   forgetMemory,
   getDataDir,
+  markAuditCompleted,
   upsertPreference,
   upsertProject,
 } from '../lib/store.mjs';
@@ -489,6 +490,11 @@ function handleToolCall(name, args = {}) {
       staleDays: args.staleDays,
       maxChainLength: args.maxChainLength,
     });
+    try {
+      markAuditCompleted(dataDir);
+    } catch {
+      // 记录体检时间失败不影响返回体检报告
+    }
     return textResult(report.markdown);
   }
 
@@ -615,6 +621,11 @@ function handleToolCall(name, args = {}) {
       staleDays: args.staleDays,
       maxChainLength: args.maxChainLength,
     });
+    try {
+      markAuditCompleted(dataDir);
+    } catch {
+      // 记录体检时间失败不影响返回体检报告
+    }
     return appResult(JSON.stringify(report), report);
   }
 

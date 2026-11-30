@@ -16,6 +16,8 @@ async function main() {
       workspacePaths: payload.workspacePaths,
       cwd: payload.cwd,
       includeOnboarding: shouldOnboard,
+      includeAuditReminder: !shouldOnboard,
+      state,
     });
 
     if (contextText) {
