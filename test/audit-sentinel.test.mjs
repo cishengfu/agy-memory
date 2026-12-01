@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { auditMemories } from '../lib/audit.mjs';
+import { auditMemories, MAX_PROJECT_DETAIL_CHARS } from '../lib/audit.mjs';
 import {
   AUDIT_REMINDER_BUDGET_RATIO,
   AUDIT_REMINDER_INTERVAL_DAYS,
@@ -18,7 +18,14 @@ import {
   MAX_SAFE_SESSION_CHARS,
   resolveInjectBudgets,
 } from '../lib/inject.mjs';
-import { addMemory, ensureStore, markAuditCompleted, markOnboardingShown, readState } from '../lib/store.mjs';
+import {
+  addMemory,
+  ensureStore,
+  markAuditCompleted,
+  markOnboardingShown,
+  readState,
+  upsertProject,
+} from '../lib/store.mjs';
 import { writeTopic } from '../lib/topics.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -245,4 +252,34 @@ test('预算配置 config.json：支持安全硬顶钳制、显式覆盖优先�
   assert.equal(fallback.hasConfigOverride, false);
   assert.equal(fallback.sessionMaxChars, DEFAULT_SESSION_MAX_CHARS);
   assert.equal(fallback.compactMaxChars, DEFAULT_COMPACT_MAX_CHARS);
+});
+
+test('清醒梦体检：projects.md 细节阈值放宽至 350 字且提示与开场截断解耦', (t) => {
+  const dir = makeTempDir(t);
+  ensureStore(dir);
+  markAuditCompleted(dir, new Date('2026-12-01T10:00:00+08:00'));
+
+  assert.equal(MAX_PROJECT_DETAIL_CHARS, 350);
+
+  upsertProject(dir, {
+    workspace: 'ws-316',
+    summary: '多仓库基线保持简洁单行现状',
+    detail: '测'.repeat(316),
+  });
+  const okReport = auditMemories(dir, { now: new Date('2026-12-01T12:00:00+08:00') });
+  assert.equal(okReport.details.longProjectDetails.length, 0);
+
+  upsertProject(dir, {
+    workspace: 'ws-360',
+    summary: '多仓库基线保持简洁单行现状',
+    detail: '长'.repeat(360),
+  });
+  const warnReport = auditMemories(dir, { now: new Date('2026-12-01T12:00:00+08:00') });
+  assert.equal(warnReport.summary.hasTruncation, false);
+  assert.equal(warnReport.details.longProjectDetails.length, 1);
+  assert.equal(warnReport.details.longProjectDetails[0].workspace, 'ws-360');
+  assert.equal(warnReport.details.longProjectDetails[0].length, 360);
+  assert.match(warnReport.markdown, />350 字/);
+  assert.ok(warnReport.details.tips.some((tip) => tip.includes('不影响开场预算')));
+  assert.ok(!warnReport.details.tips.some((tip) => tip.includes('开场注入已发生截断') || tip.includes('开场存在偏长内容')));
 });

@@ -423,8 +423,9 @@ test('store: 老用户已有数据但无 state.json 时 ensureStore 自动标记
 
 test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall/forget 全流程', async () => {
   const dir = makeTempDir();
+  let child;
   try {
-    const child = spawn(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
+    child = spawn(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, AGY_MEMORY_HOME: dir },
     });
@@ -483,6 +484,8 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
         'memory_ui_topic_detail',
         'memory_ui_import_preview',
         'memory_ui_import_commit',
+        'memory_ui_l3_query',
+        'memory_ui_l3_open_dir',
       ]
     );
 
@@ -572,6 +575,7 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
     await new Promise((resolve) => child.on('exit', resolve));
     assert.equal(responses.length, 13);
   } finally {
+    if (child && !child.killed) child.kill();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -1412,6 +1416,8 @@ test('mcp-server MCP App 协议端到端: resources 与 memory_dashboard / memor
       'memory_ui_topic_detail',
       'memory_ui_import_preview',
       'memory_ui_import_commit',
+      'memory_ui_l3_query',
+      'memory_ui_l3_open_dir',
     ]) {
       const toolDef = toolsRes.result.tools.find((t) => t.name === uiToolName);
       assert.deepEqual(toolDef?._meta?.ui?.visibility, ['app']);

@@ -1,7 +1,10 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { checkedPath } from '../lib/fs-safe.mjs';
+import { getL3ArchiveStats, queryL3Entries, resolveL3Root } from '../lib/l3.mjs';
 import { redactFields, redactText } from '../lib/redact.mjs';
 import { fileURLToPath } from 'node:url';
 import {
@@ -255,8 +258,8 @@ const TOOLS = [
       properties: {
         tab: {
           type: 'string',
-          enum: ['memories', 'projects', 'topics', 'sessions', 'audit'],
-          description: '可选初始标签页：memories / projects / topics / sessions / audit。',
+          enum: ['memories', 'projects', 'topics', 'sessions', 'archive', 'audit'],
+          description: '可选初始标签页：memories / projects / topics / sessions / archive / audit。',
         },
         workspace: {
           type: 'string',
@@ -386,6 +389,45 @@ const TOOLS = [
         },
       },
       required: ['mode'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'memory_ui_l3_query',
+    description: '（仅面板调用）按需流式分页检索 L3 原话双册归档并可选附带统计元信息。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        book: { type: 'string', enum: ['journal', 'works'] },
+        query: { type: 'string' },
+        workspace: { type: 'string' },
+        conversationId: { type: 'string' },
+        deviceId: { type: 'string' },
+        dateFrom: { type: 'string' },
+        dateTo: { type: 'string' },
+        page: { type: 'integer' },
+        pageSize: { type: 'integer' },
+        includeStats: { type: 'boolean' },
+      },
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'memory_ui_l3_open_dir',
+    description: '（仅面板调用）安全打开后端配置的 L3 归档目录（仅支持固定枚举白名单）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', enum: ['primary', 'journal', 'works'] },
+      },
     },
     _meta: {
       ui: {
@@ -660,7 +702,7 @@ function handleToolCall(name, args = {}) {
       workspace: args.workspace,
       query: args.query,
     });
-    const validTabs = new Set(['memories', 'projects', 'topics', 'sessions', 'audit']);
+    const validTabs = new Set(['memories', 'projects', 'topics', 'sessions', 'archive', 'audit']);
     const initialTab = validTabs.has(args.tab) ? args.tab : 'memories';
     const initialWorkspace = typeof args.workspace === 'string' ? args.workspace.trim() : '';
     const initialQuery = typeof args.query === 'string' ? args.query.trim() : '';
@@ -755,6 +797,63 @@ function handleToolCall(name, args = {}) {
       items: args.items,
     });
     return appResult(JSON.stringify(res), res);
+  }
+
+  if (name === 'memory_ui_l3_query') {
+    for (const [k, label] of [['dateFrom', '起始日期 dateFrom'], ['dateTo', '结束日期 dateTo']]) {
+      if (typeof args[k] === 'string' && args[k].trim() && !/^\d{4}-\d{2}-\d{2}$/.test(args[k].trim())) {
+        return textResult(`${label} 必须为 YYYY-MM-DD 格式`, true);
+      }
+    }
+    const result = queryL3Entries(dataDir, {
+      book: args.book === 'works' ? 'works' : 'journal',
+      query: args.query,
+      workspace: args.workspace,
+      conversationId: args.conversationId,
+      deviceId: typeof args.deviceId === 'string' ? args.deviceId.trim() : undefined,
+      dateFrom: typeof args.dateFrom === 'string' ? args.dateFrom.trim() : undefined,
+      dateTo: typeof args.dateTo === 'string' ? args.dateTo.trim() : undefined,
+      page: args.page,
+      pageSize: args.pageSize,
+    });
+    const payload = {
+      ...(args.includeStats !== false ? { stats: getL3ArchiveStats(dataDir) } : {}),
+      result,
+    };
+    return appResult(JSON.stringify(payload), payload);
+  }
+
+  if (name === 'memory_ui_l3_open_dir') {
+    const target = args.target === 'journal' || args.target === 'works' ? args.target : 'primary';
+    const primaryRoot = resolveL3Root(dataDir);
+    let openDir = primaryRoot;
+    if (target !== 'primary') {
+      const candidate = checkedPath(primaryRoot, target);
+      const subStat = fs.lstatSync(candidate, { throwIfNoEntry: false });
+      if (subStat && subStat.isDirectory() && !subStat.isSymbolicLink()) {
+        openDir = candidate;
+      }
+    }
+    const st = openDir === primaryRoot
+      ? fs.statSync(openDir, { throwIfNoEntry: false })
+      : fs.lstatSync(openDir, { throwIfNoEntry: false });
+    if (!st || !st.isDirectory() || (openDir !== primaryRoot && st.isSymbolicLink())) {
+      return textResult('L3 归档目录尚未生成或不是普通目录', true);
+    }
+    if (process.env.AGY_MEMORY_NO_OPEN === '1') {
+      const payload = { opened: true, simulated: true, target, path: openDir };
+      return appResult(JSON.stringify(payload), payload);
+    }
+    const cmd = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+    const child = spawn(cmd, [openDir], {
+      shell: false,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.on('error', () => {});
+    child.unref();
+    const payload = { opened: true, target, path: openDir };
+    return appResult(JSON.stringify(payload), payload);
   }
 
   return textResult(`未知工具：${name}`, true);

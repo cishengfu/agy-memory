@@ -9,6 +9,7 @@ const TABS = [
   { id: 'projects', label: '项目地图' },
   { id: 'topics', label: '跨区主题' },
   { id: 'sessions', label: '偏好与会话' },
+  { id: 'archive', label: '原话档案' },
   { id: 'audit', label: '清醒梦体检' },
 ];
 
@@ -65,6 +66,20 @@ const state = {
   lastAuditTime: '',
   loading: true,
   auditLoading: false,
+  l3Stats: null,
+  l3Result: null,
+  l3Loading: false,
+  l3Error: '',
+  l3LoadSeq: 0,
+  l3Book: 'journal',
+  l3Query: '',
+  l3Workspace: '',
+  l3DeviceId: '',
+  l3DateFrom: '',
+  l3DateTo: '',
+  l3ConvId: '',
+  l3Page: 1,
+  l3ExpandedKeys: new Set(),
   error: '',
   canSendMessage: false,
   toast: '',
@@ -105,6 +120,59 @@ function formatShortTime(raw) {
 function formatClockTime(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function syncL3FilterInputs() {
+  const qEl = document.getElementById('l3-query-input');
+  const wsEl = document.getElementById('l3-ws-select');
+  const devEl = document.getElementById('l3-device-select');
+  const fromEl = document.getElementById('l3-date-from');
+  const toEl = document.getElementById('l3-date-to');
+  if (qEl) state.l3Query = qEl.value.trim();
+  if (wsEl) state.l3Workspace = wsEl.value;
+  if (devEl) state.l3DeviceId = devEl.value;
+  if (fromEl) state.l3DateFrom = fromEl.value;
+  if (toEl) state.l3DateTo = toEl.value;
+}
+
+async function loadL3Archive(opts = {}) {
+  const seq = ++state.l3LoadSeq;
+  state.l3Loading = true;
+  state.l3Error = '';
+  renderContent();
+  try {
+    const payload = await callAppTool('memory_ui_l3_query', {
+      book: state.l3Book,
+      ...(state.l3Query ? { query: state.l3Query } : {}),
+      ...(state.l3Workspace ? { workspace: state.l3Workspace } : {}),
+      ...(state.l3ConvId ? { conversationId: state.l3ConvId } : {}),
+      ...(state.l3DeviceId ? { deviceId: state.l3DeviceId } : {}),
+      ...(state.l3DateFrom ? { dateFrom: state.l3DateFrom } : {}),
+      ...(state.l3DateTo ? { dateTo: state.l3DateTo } : {}),
+      page: state.l3Page,
+      pageSize: 20,
+      includeStats: opts.includeStats ?? !state.l3Stats,
+    });
+    if (seq !== state.l3LoadSeq) return;
+    if (payload?.stats) state.l3Stats = payload.stats;
+    state.l3Result = payload?.result || { book: state.l3Book, page: state.l3Page, pageSize: 20, totalMatched: 0, hasMore: false, items: [] };
+  } catch (err) {
+    if (seq !== state.l3LoadSeq) return;
+    state.l3Error = err?.message || '读取 L3 原话档案失败';
+  } finally {
+    if (seq === state.l3LoadSeq) {
+      state.l3Loading = false;
+      renderContent();
+    }
+  }
 }
 
 function extractPayload(res) {
@@ -371,6 +439,7 @@ function mountShell() {
   document.getElementById('btn-refresh')?.addEventListener('click', () => {
     loadSnapshot();
     if (state.activeTab === 'audit') runAudit({ manual: true });
+    if (state.activeTab === 'archive') loadL3Archive({ includeStats: true });
   });
 
   document.getElementById('btn-privacy')?.addEventListener('click', () => {
@@ -431,6 +500,9 @@ function mountShell() {
         renderContent();
         if (nextTab === 'audit' && !state.auditReport && !state.auditLoading) {
           runAudit();
+        }
+        if (nextTab === 'archive' && !state.l3Result && !state.l3Loading) {
+          loadL3Archive({ includeStats: true });
         }
       }
       return;
@@ -522,6 +594,136 @@ function mountShell() {
             {
               type: 'text',
               text: `请根据 memory_audit 刚查出的${scopeText}体检报告，带我做一次 1 分钟「清醒梦」记忆归并整理（用 supersedes 合并重复项、清理悬空或陈旧条目、补齐主题双链与来源标注）。`,
+            },
+          ],
+        });
+        showToast(res?.isError ? '宿主拒绝发送消息' : '已发送到当前对话');
+      } catch (err) {
+        showToast(err?.message || '发送失败');
+      }
+      return;
+    }
+
+    if (action === 'view-session-archive') {
+      const convId = target.getAttribute('data-id') || '';
+      if (!convId) return;
+      state.activeTab = 'archive';
+      state.l3ConvId = convId;
+      state.l3Book = 'journal';
+      state.l3Query = '';
+      state.l3Workspace = '';
+      state.l3DeviceId = '';
+      state.l3DateFrom = '';
+      state.l3DateTo = '';
+      state.l3Page = 1;
+      state.l3ExpandedKeys.clear();
+      renderTabsAndToolbar();
+      loadL3Archive({ includeStats: !state.l3Stats });
+      return;
+    }
+
+    if (action === 'l3-open-dir') {
+      const targetDir = target.getAttribute('data-target') || 'primary';
+      try {
+        const res = await callAppTool('memory_ui_l3_open_dir', { target: targetDir });
+        showToast(res?.path ? `已打开目录：${res.path}` : '已打开归档目录');
+      } catch (err) {
+        showToast(err?.message || '打开目录失败');
+      }
+      return;
+    }
+
+    if (action === 'l3-copy-path') {
+      const pathVal = state.l3Stats?.primaryRoot || '';
+      if (!pathVal) return;
+      try {
+        await navigator.clipboard.writeText(pathVal);
+        showToast(`已复制归档路径：${pathVal}`);
+      } catch {
+        showToast(`归档路径：${pathVal}`);
+      }
+      return;
+    }
+
+    if (action === 'l3-book') {
+      const book = target.getAttribute('data-book');
+      if (book === 'journal' || book === 'works') {
+        syncL3FilterInputs();
+        state.l3Book = book;
+        state.l3Page = 1;
+        state.l3ExpandedKeys.clear();
+        loadL3Archive({ includeStats: false });
+      }
+      return;
+    }
+
+    if (action === 'l3-search') {
+      syncL3FilterInputs();
+      state.l3Page = 1;
+      state.l3ExpandedKeys.clear();
+      loadL3Archive({ includeStats: false });
+      return;
+    }
+
+    if (action === 'l3-reset') {
+      state.l3Query = '';
+      state.l3Workspace = '';
+      state.l3DeviceId = '';
+      state.l3DateFrom = '';
+      state.l3DateTo = '';
+      state.l3ConvId = '';
+      state.l3Page = 1;
+      state.l3ExpandedKeys.clear();
+      loadL3Archive({ includeStats: false });
+      return;
+    }
+
+    if (action === 'l3-clear-conv') {
+      state.l3ConvId = '';
+      state.l3Page = 1;
+      state.l3ExpandedKeys.clear();
+      loadL3Archive({ includeStats: false });
+      return;
+    }
+
+    if (action === 'l3-toggle-expand') {
+      const key = target.getAttribute('data-key') || '';
+      if (!key) return;
+      if (state.l3ExpandedKeys.has(key)) {
+        state.l3ExpandedKeys.delete(key);
+      } else {
+        state.l3ExpandedKeys.add(key);
+      }
+      renderContent();
+      return;
+    }
+
+    if (action === 'l3-page') {
+      const dir = target.getAttribute('data-dir');
+      if (dir === 'prev' && state.l3Page > 1) {
+        state.l3Page -= 1;
+        state.l3ExpandedKeys.clear();
+        loadL3Archive({ includeStats: false });
+      } else if (dir === 'next' && state.l3Result?.hasMore) {
+        state.l3Page += 1;
+        state.l3ExpandedKeys.clear();
+        loadL3Archive({ includeStats: false });
+      }
+      return;
+    }
+
+    if (action === 'l3-ask-ai') {
+      if (!state.canSendMessage) return;
+      const convId = target.getAttribute('data-id') || '';
+      const ws = target.getAttribute('data-ws') || '';
+      if (!convId) return;
+      try {
+        const res = await app.sendMessage({
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `请调用 memory_recall(conversationId="${convId}", books="works"${ws ? `, workspace="${ws}"` : ''}) 深查该会话的完整工具调用与思考过程，帮我定位关键细节。`,
             },
           ],
         });
@@ -798,9 +1000,9 @@ function renderTabsAndToolbar() {
   }
 
   const toolbarEl = document.getElementById('toolbar-row');
-  const isAudit = state.activeTab === 'audit';
+  const hideTopToolbar = state.activeTab === 'audit' || state.activeTab === 'archive';
   if (toolbarEl) {
-    toolbarEl.className = isAudit ? 'toolbar hidden' : 'toolbar';
+    toolbarEl.className = hideTopToolbar ? 'toolbar hidden' : 'toolbar';
   }
 
   const searchEl = document.getElementById('search-input');
@@ -1386,7 +1588,10 @@ function renderSessionsTab(snap) {
                   <span class="badge">${s.turns} 轮</span>
                   <span class="badge">${escapeHtml(formatShortTime(s.updatedAt))}</span>
                 </div>
-                <button type="button" class="btn btn-sm" data-action="copy-id" data-id="${escapeHtml(s.conversationId)}">复制 ID</button>
+                <div class="meta-row">
+                  <button type="button" class="btn btn-sm" data-action="view-session-archive" data-id="${escapeHtml(s.conversationId)}">查看原话</button>
+                  <button type="button" class="btn btn-sm" data-action="copy-id" data-id="${escapeHtml(s.conversationId)}">复制 ID</button>
+                </div>
               </div>
               <p class="card-title">${escapeHtml(s.lastUserInput || '（无首轮摘要）')}</p>
               <div class="card-foot"><span class="mono">id: ${escapeHtml(s.conversationId)}</span></div>
@@ -1401,6 +1606,194 @@ function renderSessionsTab(snap) {
     <div class="section-title" style="margin-top:16px;">最近跨区会话索引（${sessions.length}）</div>
     ${sessHtml}
   `;
+}
+
+function renderArchiveTab(snap) {
+  const stats = state.l3Stats;
+  const journalStats = stats?.books?.journal || { files: 0, bytes: 0, earliestDate: '', latestDate: '' };
+  const worksStats = stats?.books?.works || { files: 0, bytes: 0, earliestDate: '', latestDate: '' };
+  const extraRoots = stats?.extraRoots || [];
+
+  const dateRangeText = (b) => {
+    if (!b.earliestDate && !b.latestDate) return '暂无分片';
+    return b.earliestDate === b.latestDate ? b.latestDate : `${b.earliestDate} ~ ${b.latestDate}`;
+  };
+
+  const extraHtml =
+    extraRoots.length > 0
+      ? `<div class="archive-extra-list">${extraRoots
+          .map(
+            (r) =>
+              `<div class="meta-row"><span class="badge ${r.exists ? 'badge-ok' : 'badge-warn'}">${r.exists ? '外部盘已挂载' : '外部盘未挂载'}</span><span class="mono archive-path">${escapeHtml(r.path)}</span></div>`
+          )
+          .join('')}</div>`
+      : '<div class="brand-sub" style="margin-top:6px;">提示：可在 ~/.agy-memory/config.json 配置 l3ExtraDirs，接入 1TB 随身 SSD 只读归档目录。</div>';
+
+  const statusCard = `
+    <div class="card" style="margin-bottom:10px;">
+      <div class="card-head">
+        <div class="meta-row">
+          <strong>L3 原话级双册归档</strong>
+          <span class="badge tabular-nums">共 ${stats ? stats.totalFiles : '—'} 分片 · ${stats ? formatBytes(stats.totalBytes) : '—'}</span>
+        </div>
+        <div class="meta-row">
+          <button type="button" class="btn btn-sm" data-action="l3-copy-path" ${stats?.primaryRoot ? '' : 'disabled'}>复制路径</button>
+          <button type="button" class="btn btn-sm" data-action="l3-open-dir" data-target="primary">打开目录</button>
+        </div>
+      </div>
+      <div class="archive-status-grid">
+        <div class="metric-box">
+          <div class="metric-lbl">日记本 (journal · 纯对话原话)</div>
+          <div class="metric-val tabular-nums" style="font-size:15px;margin-top:2px;">${journalStats.files} 文件 · ${formatBytes(journalStats.bytes)}</div>
+          <div class="brand-sub tabular-nums">${escapeHtml(dateRangeText(journalStats))}</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-lbl">事记本 (works · 工具/思考流水)</div>
+          <div class="metric-val tabular-nums" style="font-size:15px;margin-top:2px;">${worksStats.files} 文件 · ${formatBytes(worksStats.bytes)}</div>
+          <div class="brand-sub tabular-nums">${escapeHtml(dateRangeText(worksStats))}</div>
+        </div>
+      </div>
+      <div class="brand-sub" style="margin-top:6px;">主归档路径：<span class="mono archive-path">${escapeHtml(stats?.primaryRoot || '加载中...')}</span></div>
+      ${extraHtml}
+    </div>
+  `;
+
+  const workspaces = snap?.workspaces || [];
+  const devices = stats?.devices || [];
+  const wsOptions = ['<option value="">全部工作区</option>'].concat(
+    workspaces.map(
+      (w) => `<option value="${escapeHtml(w)}"${w === state.l3Workspace ? ' selected' : ''}>${escapeHtml(w)}</option>`
+    )
+  );
+  const devOptions = ['<option value="">全部设备</option>'].concat(
+    devices.map(
+      (d) => `<option value="${escapeHtml(d)}"${d === state.l3DeviceId ? ' selected' : ''}>${escapeHtml(d)}</option>`
+    )
+  );
+
+  const filterBar = `
+    <div class="toolbar archive-filters">
+      <div class="meta-row" style="width:100%;justify-content:space-between;">
+        <div class="meta-row">
+          <button type="button" class="btn btn-sm${state.l3Book === 'journal' ? ' btn-primary' : ''}" data-action="l3-book" data-book="journal">日记本 (journal)</button>
+          <button type="button" class="btn btn-sm${state.l3Book === 'works' ? ' btn-primary' : ''}" data-action="l3-book" data-book="works">事记本 (works)</button>
+          ${
+            state.l3ConvId
+              ? `<span class="badge badge-accent">会话：${escapeHtml(state.l3ConvId.slice(0, 8))} <button type="button" class="chip-clear-btn" data-action="l3-clear-conv" title="清除会话过滤">×</button></span>`
+              : ''
+          }
+        </div>
+        <div class="meta-row">
+          <button type="button" class="btn btn-sm btn-primary" data-action="l3-search" ${state.l3Loading ? 'disabled' : ''}>${state.l3Loading ? '检索中...' : '查询'}</button>
+          <button type="button" class="btn btn-sm" data-action="l3-reset" ${state.l3Loading ? 'disabled' : ''}>重置</button>
+        </div>
+      </div>
+      <input id="l3-query-input" class="input search-input" type="search" value="${escapeHtml(state.l3Query)}" placeholder="在 ${state.l3Book === 'works' ? '事记本' : '日记本'} 中按关键词流式检索（回车查询）..." />
+      <select id="l3-ws-select" class="select" aria-label="L3 工作区筛选">${wsOptions.join('')}</select>
+      <select id="l3-device-select" class="select" aria-label="L3 设备筛选">${devOptions.join('')}</select>
+      <input id="l3-date-from" class="input tabular-nums" type="date" value="${escapeHtml(state.l3DateFrom)}" aria-label="起始日期" title="起始日期" />
+      <input id="l3-date-to" class="input tabular-nums" type="date" value="${escapeHtml(state.l3DateTo)}" aria-label="结束日期" title="结束日期" />
+    </div>
+  `;
+
+  if (state.l3Loading && !state.l3Result) {
+    return `${statusCard}${filterBar}<div class="empty-box">正在流式检索 L3 原话档案...</div>`;
+  }
+  if (state.l3Error) {
+    return `${statusCard}${filterBar}<div class="empty-box">${escapeHtml(state.l3Error)}</div>`;
+  }
+
+  const res = state.l3Result;
+  const items = res?.items || [];
+  const listHtml =
+    items.length === 0
+      ? '<div class="empty-box">当前筛选条件下暂无 L3 原话记录。</div>'
+      : `<div class="list">${items
+          .map((item) => {
+            const expanded = state.l3ExpandedKeys.has(item.key);
+            const hasMoreText = item.fullLength > item.preview.length;
+            const displayText = expanded ? item.fullText : item.preview;
+            const roleLabel =
+              item.book === 'journal'
+                ? item.role === 'user'
+                  ? '用户'
+                  : `助手${item.model ? `/${item.model}` : ''}`
+                : item.type || 'STEP';
+            const convShort = item.convId ? item.convId.slice(0, 8) : '—';
+            const stepLabel = item.stepIndex !== null && item.stepIndex !== undefined ? `#${item.stepIndex}` : '';
+            return `
+              <div class="card">
+                <div class="card-head">
+                  <div class="meta-row">
+                    <span class="badge tabular-nums">${escapeHtml(formatShortTime(item.ts))}</span>
+                    <span class="badge badge-accent">${escapeHtml(item.workspace || 'global')}</span>
+                    <span class="badge">${escapeHtml(item.deviceId)}</span>
+                    <span class="badge ${item.role === 'user' ? 'badge-ok' : ''}">${escapeHtml(roleLabel)}</span>
+                    <span class="badge mono">${escapeHtml(convShort)}${escapeHtml(stepLabel)}</span>
+                  </div>
+                  <div class="meta-row">
+                    ${
+                      item.convId
+                        ? `<button type="button" class="btn btn-sm" data-action="copy-id" data-id="${escapeHtml(item.convId)}">复制 ID</button>`
+                        : ''
+                    }
+                    ${
+                      state.canSendMessage && item.convId
+                        ? `<button type="button" class="btn btn-sm" data-action="l3-ask-ai" data-id="${escapeHtml(item.convId)}" data-ws="${escapeHtml(item.workspace || '')}">让 AI 深查</button>`
+                        : ''
+                    }
+                  </div>
+                </div>
+                <div class="archive-body">${escapeHtml(displayText || '（无正文）')}</div>
+                ${
+                  hasMoreText
+                    ? `<div class="card-foot"><span class="tabular-nums">共 ${item.fullLength} 字${item.truncated ? '（已安全截断）' : ''}</span><button type="button" class="btn btn-sm" data-action="l3-toggle-expand" data-key="${escapeHtml(item.key)}">${expanded ? '收起正文' : '展开全文'}</button></div>`
+                    : ''
+                }
+              </div>
+            `;
+          })
+          .join('')}</div>`;
+
+  const pagerHtml = res
+    ? `
+      <div class="archive-pager">
+        <button type="button" class="btn btn-sm" data-action="l3-page" data-dir="prev" ${state.l3Page <= 1 || state.l3Loading ? 'disabled' : ''}>上一页</button>
+        <span class="brand-sub tabular-nums">第 ${res.page} 页 · ${res.countEstimated ? `已扫描至少 ${res.totalMatched} 条` : `共命中 ${res.totalMatched} 条`}${res.hasMore ? '（还有更多）' : ''}</span>
+        <button type="button" class="btn btn-sm" data-action="l3-page" data-dir="next" ${!res.hasMore || state.l3Loading ? 'disabled' : ''}>下一页</button>
+      </div>
+    `
+    : '';
+
+  return `${statusCard}${filterBar}${listHtml}${pagerHtml}`;
+}
+
+function bindArchiveEvents() {
+  const queryEl = document.getElementById('l3-query-input');
+  if (queryEl) {
+    queryEl.addEventListener('input', (e) => {
+      state.l3Query = e.target.value;
+    });
+    queryEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        syncL3FilterInputs();
+        state.l3Page = 1;
+        state.l3ExpandedKeys.clear();
+        loadL3Archive({ includeStats: false });
+      }
+    });
+  }
+  for (const [id, key] of [
+    ['l3-ws-select', 'l3Workspace'],
+    ['l3-device-select', 'l3DeviceId'],
+    ['l3-date-from', 'l3DateFrom'],
+    ['l3-date-to', 'l3DateTo'],
+  ]) {
+    document.getElementById(id)?.addEventListener('change', (e) => {
+      state[key] = e.target.value;
+    });
+  }
 }
 
 function renderAuditTab() {
@@ -1456,7 +1849,7 @@ function renderAuditTab() {
         ${d.longProjectDetails
           .map(
             (p) =>
-              `<div class="card-detail">• [${escapeHtml(p.workspace)}] 细节 ${p.length} 字（建议 ≤ 220 字，把细节沉入记忆流）</div>`
+              `<div class="card-detail">• [${escapeHtml(p.workspace)}] 细节 ${p.length} 字（建议 ≤ 350 字，把历史细节沉入记忆流）</div>`
           )
           .join('')}
       </div>
@@ -1606,6 +1999,9 @@ function renderContent() {
     }
   } else if (state.activeTab === 'sessions') {
     contentEl.innerHTML = renderSessionsTab(state.snapshot);
+  } else if (state.activeTab === 'archive') {
+    contentEl.innerHTML = renderArchiveTab(state.snapshot);
+    bindArchiveEvents();
   } else if (state.activeTab === 'audit') {
     contentEl.innerHTML = renderAuditTab();
   }
@@ -1659,6 +2055,9 @@ async function bootstrap() {
       if (state.activeTab === 'audit' && !state.auditReport) {
         runAudit();
       }
+      if (state.activeTab === 'archive' && !state.l3Result) {
+        loadL3Archive({ includeStats: true });
+      }
       return;
     }
     renderTabsAndToolbar();
@@ -1666,6 +2065,8 @@ async function bootstrap() {
       loadSnapshot();
     } else if (state.activeTab === 'audit' && !state.auditReport) {
       runAudit();
+    } else if (state.activeTab === 'archive' && !state.l3Result) {
+      loadL3Archive({ includeStats: true });
     } else {
       renderContent();
     }
@@ -1696,6 +2097,8 @@ async function bootstrap() {
       }, 40);
     } else if (state.activeTab === 'audit' && !state.auditReport) {
       await runAudit();
+    } else if (state.activeTab === 'archive' && !state.l3Result) {
+      await loadL3Archive({ includeStats: true });
     }
   } catch (err) {
     state.loading = false;

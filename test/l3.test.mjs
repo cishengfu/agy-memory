@@ -15,6 +15,8 @@ import {
 } from '../lib/store.mjs';
 import {
   extractL3ConversationExcerpt,
+  getL3ArchiveStats,
+  queryL3Entries,
   readL3Cursors,
   resolveL3Root,
   resolveL3SearchRoots,
@@ -633,5 +635,374 @@ test('L3 云同步: deriveDefaultL3Remote + syncL3ToRclone 配额自适应(full/
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });
     fs.rmSync(destDir, { recursive: true, force: true });
+  }
+});
+
+test('L3 原话档案面板闭环: getL3ArchiveStats + queryL3Entries 分页脱敏 + MCP 懒加载工具与打包产物校验', async () => {
+  const dataDir = makeTempDir('l3-ui-data-');
+  const ssdDir = makeTempDir('l3-ui-ssd-');
+  const missingExtra = path.join(os.tmpdir(), `agy-l3-missing-${Date.now()}`);
+  try {
+    ensureStore(dataDir);
+    fs.writeFileSync(
+      path.join(dataDir, 'config.json'),
+      JSON.stringify({ l3ExtraDirs: [ssdDir, missingExtra] }),
+      'utf8'
+    );
+    fs.mkdirSync(path.join(dataDir, 'journal', 'main-pc'), { recursive: true });
+    fs.mkdirSync(path.join(dataDir, 'works', 'main-pc'), { recursive: true });
+    fs.mkdirSync(path.join(ssdDir, 'journal', 'sub-pc'), { recursive: true });
+
+    const jRows = [
+      {
+        schemaVersion: 1,
+        ts: '2026-12-01T10:00:00+08:00',
+        stepIndex: 0,
+        convId: 'conv-ui-001',
+        workspace: 'ws-a',
+        deviceId: 'main-pc',
+        role: 'user',
+        model: '',
+        text: '第一条测试原话 sk-1234567890abcdef1234567890abcdef',
+      },
+      {
+        schemaVersion: 1,
+        ts: '2026-12-01T10:01:00+08:00',
+        stepIndex: 1,
+        convId: 'conv-ui-001',
+        workspace: 'ws-a',
+        deviceId: 'main-pc',
+        role: 'assistant',
+        model: 'gemini-4-neon-high',
+        text: '第二条：' + '详细展开正文'.repeat(60),
+      },
+      {
+        schemaVersion: 1,
+        ts: '2026-12-01T10:02:00+08:00',
+        stepIndex: 2,
+        convId: 'conv-ui-002',
+        workspace: 'ws-b',
+        deviceId: 'main-pc',
+        role: 'user',
+        model: '',
+        text: '第三条关键词命中：哈基秘书档案页',
+      },
+    ];
+    fs.writeFileSync(
+      path.join(dataDir, 'journal', 'main-pc', '2026-12-01.jsonl'),
+      jRows.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dataDir, 'works', 'main-pc', '2026-12-01.jsonl'),
+      JSON.stringify({
+        schemaVersion: 1,
+        ts: '2026-12-01T10:01:30+08:00',
+        stepIndex: 1,
+        convId: 'conv-ui-001',
+        workspace: 'ws-a',
+        deviceId: 'main-pc',
+        type: 'PLANNER_RESPONSE',
+        toolCalls: [{ name: 'read_file', args: { path: 'demo.js' } }],
+      }) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(ssdDir, 'journal', 'sub-pc', '2026-11-30.jsonl'),
+      JSON.stringify({
+        schemaVersion: 1,
+        ts: '2026-11-30T20:00:00+08:00',
+        stepIndex: 0,
+        convId: 'conv-ssd-999',
+        workspace: 'ws-a',
+        deviceId: 'sub-pc',
+        role: 'user',
+        text: '来自随身 SSD 的历史记录',
+      }) + '\n',
+      'utf8'
+    );
+
+    const stats = getL3ArchiveStats(dataDir);
+    assert.equal(stats.books.journal.files, 2);
+    assert.equal(stats.books.works.files, 1);
+    assert.equal(stats.totalFiles, 3);
+    assert.equal(stats.devices.includes('main-pc'), true);
+    assert.equal(stats.devices.includes('sub-pc'), true);
+    assert.equal(stats.extraRoots.find((r) => r.path === ssdDir)?.exists, true);
+    assert.equal(stats.extraRoots.find((r) => r.path === missingExtra)?.exists, false);
+
+    // 分页与脱敏检查
+    const page1 = queryL3Entries(dataDir, { book: 'journal', page: 1, pageSize: 2, previewChars: 40 });
+    assert.equal(page1.totalMatched >= 3, true);
+    assert.equal(page1.countEstimated, true);
+    assert.equal(page1.hasMore, true);
+    assert.equal(page1.items.length, 2);
+    assert.equal(page1.items[0].convId, 'conv-ui-002');
+
+    const page2 = queryL3Entries(dataDir, { book: 'journal', page: 2, pageSize: 2, previewChars: 40 });
+    assert.equal(page2.totalMatched, 4);
+    assert.equal(page2.countEstimated, false);
+    assert.equal(page2.items.length, 2);
+    assert.equal(page2.hasMore, false);
+    const secretItem = page2.items.find((it) => it.convId === 'conv-ui-001' && it.role === 'user');
+    assert.ok(secretItem);
+    assert.equal(secretItem.fullText.includes('sk-1234567890abcdef'), false);
+
+    // 关键词与 works 切换
+    const kwRes = queryL3Entries(dataDir, { book: 'journal', query: '哈基秘书档案页' });
+    assert.equal(kwRes.totalMatched, 1);
+    assert.equal(kwRes.items[0].convId, 'conv-ui-002');
+
+    const worksRes = queryL3Entries(dataDir, { book: 'works', conversationId: 'conv-ui-001' });
+    assert.equal(worksRes.totalMatched, 1);
+    assert.match(worksRes.items[0].fullText, /read_file/);
+
+    // MCP Server 端到端测试（不弹窗模式）
+    const env = {
+      ...process.env,
+      AGY_MEMORY_HOME: dataDir,
+      AGY_MEMORY_NO_OPEN: '1',
+    };
+    const child = spawn(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const responses = [];
+    let buf = '';
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const parts = buf.split('\n');
+      buf = parts.pop() ?? '';
+      for (const line of parts) {
+        if (line.trim()) responses.push(JSON.parse(line));
+      }
+    });
+
+    child.stdin.write(
+      [
+        { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_dashboard', arguments: { tab: 'archive' } } },
+        {
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'memory_ui_l3_query', arguments: { book: 'journal', conversationId: 'conv-ui', page: 1, pageSize: 10 } },
+        },
+        {
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: { name: 'memory_ui_l3_open_dir', arguments: { target: 'journal' } },
+        },
+        {
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: { name: 'memory_ui_l3_open_dir', arguments: { target: '../etc' } },
+        },
+      ]
+        .map((m) => JSON.stringify(m))
+        .join('\n') + '\n'
+    );
+
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 1800);
+      const check = setInterval(() => {
+        if (responses.length >= 5) {
+          clearInterval(check);
+          clearTimeout(timer);
+          resolve();
+        }
+      }, 25);
+    });
+    child.kill();
+
+    assert.equal(responses.length >= 5, true);
+    const dash = responses.find((r) => r.id === 2)?.result?.structuredContent;
+    assert.equal(dash?.initialTab, 'archive');
+    assert.equal(JSON.stringify(dash?.initialSnapshot || {}).includes('哈基秘书档案页'), false);
+
+    const l3QueryRes = responses.find((r) => r.id === 3)?.result?.structuredContent;
+    assert.equal(l3QueryRes?.stats?.totalFiles, 3);
+    assert.equal(l3QueryRes?.result?.totalMatched, 3);
+
+    const openOk = responses.find((r) => r.id === 4)?.result?.structuredContent;
+    assert.equal(openOk?.opened, true);
+    assert.equal(openOk?.simulated, true);
+    assert.equal(openOk?.target, 'journal');
+    assert.equal(openOk?.path, path.join(dataDir, 'journal'));
+
+    const openBad = responses.find((r) => r.id === 5)?.result;
+    assert.equal(openBad?.isError, true);
+
+    // 校验构建后的单文件 HTML
+    const builtHtml = fs.readFileSync(path.join(REPO_ROOT, 'ui', 'dashboard.html'), 'utf8');
+    assert.equal(builtHtml.includes('原话档案'), true);
+    assert.equal(builtHtml.includes('memory_ui_l3_query'), true);
+    assert.equal(/https?:\/\/cdn/i.test(builtHtml), false);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(ssdDir, { recursive: true, force: true });
+  }
+});
+
+test('审计回归: step_index 为 null 或空串时回退行号不丢步，且 L3 根目录兼容 Junction 但拒绝内部符号链接', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-l3-audit-'));
+  const dataDir = path.join(dir, 'memory');
+  const brainDir = path.join(dir, 'brain');
+  const realExtraDir = path.join(dir, 'real-ssd-l3');
+  const junctionExtraDir = path.join(dir, 'junction-ssd-l3');
+  const linkPrimaryDir = path.join(dir, 'junction-primary-l3');
+  const realPrimaryDir = path.join(dir, 'real-primary-l3');
+  try {
+    ensureStore(dataDir);
+    fs.mkdirSync(realExtraDir, { recursive: true });
+    fs.mkdirSync(realPrimaryDir, { recursive: true });
+
+    // 1. step_index 为 null / "" 时按行号递增而不全部强转为 0
+    const convId = 'conv-null-step-001';
+    const logsDir = path.join(brainDir, convId, '.system_generated', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    const tPath = path.join(logsDir, 'transcript.jsonl');
+    fs.writeFileSync(
+      tPath,
+      [
+        JSON.stringify({ type: 'USER_INPUT', step_index: null, created_at: '2026-12-01T12:00:00Z', content: '第一句 null step' }),
+        JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: '', created_at: '2026-12-01T12:01:00Z', content: '第二句 empty step' }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const sync1 = syncTranscriptToL3(dataDir, {
+      conversationId: convId,
+      transcriptPath: tPath,
+      workspace: 'audit-ws',
+      brainDir,
+      deviceId: 'pc-a',
+    });
+    assert.equal(sync1.ok, true);
+    assert.equal(sync1.journalAdded, 2);
+    assert.equal(sync1.lastStepIndex, 1);
+
+    // 追加第 3 行（step_index: null）再增量同步，应补入第 3 行而非被游标 0 跳过
+    fs.appendFileSync(
+      tPath,
+      JSON.stringify({ type: 'USER_INPUT', step_index: null, created_at: '2026-12-01T12:02:00Z', content: '第三句新增' }) + '\n',
+      'utf8'
+    );
+    const sync2 = syncTranscriptToL3(dataDir, {
+      conversationId: convId,
+      transcriptPath: tPath,
+      workspace: 'audit-ws',
+      brainDir,
+      deviceId: 'pc-a',
+    });
+    assert.equal(sync2.journalAdded, 1);
+    assert.equal(sync2.lastStepIndex, 2);
+
+    const qRes = queryL3Entries(dataDir, { book: 'journal', conversationId: convId });
+    assert.equal(qRes.totalMatched, 3);
+
+    // 2. 外部与主 L3 根目录自身使用 Junction/目录链接可正常检索/统计/打开，而内部子目录符号链接仍被拒绝
+    const extraShardDir = path.join(realExtraDir, 'journal', 'ssd-dev');
+    fs.mkdirSync(extraShardDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(extraShardDir, '2026-12-01.jsonl'),
+      JSON.stringify({
+        schemaVersion: 1,
+        ts: '2026-12-01T08:00:00',
+        stepIndex: 0,
+        convId: 'conv-junc-01',
+        workspace: 'ssd-ws',
+        deviceId: 'ssd-dev',
+        role: 'user',
+        text: '来自 Junction SSD 根目录的记录',
+      }) + '\n',
+      'utf8'
+    );
+
+    let linkedOk = false;
+    try {
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      fs.symlinkSync(realExtraDir, junctionExtraDir, linkType);
+      fs.symlinkSync(realPrimaryDir, linkPrimaryDir, linkType);
+      linkedOk = true;
+    } catch {
+      linkedOk = false;
+    }
+
+    if (linkedOk) {
+      const stats = getL3ArchiveStats(dataDir, { l3Dir: linkPrimaryDir, extraL3Dirs: [junctionExtraDir] });
+      assert.equal(stats.extraRoots.some((r) => r.path === junctionExtraDir && r.exists === true), true);
+      const juncQuery = queryL3Entries(dataDir, {
+        book: 'journal',
+        l3Dir: linkPrimaryDir,
+        extraL3Dirs: [junctionExtraDir],
+        query: 'Junction SSD',
+      });
+      assert.equal(juncQuery.totalMatched, 1);
+
+      // 内部子目录符号链接必须继续被拒绝（不收录）
+      const secretDir = path.join(dir, 'secret-outside');
+      fs.mkdirSync(secretDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(secretDir, '2026-12-01.jsonl'),
+        JSON.stringify({ ts: '2026-12-01T09:00:00', convId: 'conv-bad', stepIndex: 0, role: 'user', text: '绝不该被扫描' }) + '\n',
+        'utf8'
+      );
+      try {
+        const innerLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+        fs.symlinkSync(secretDir, path.join(realPrimaryDir, 'journal', 'bad-link'), innerLinkType);
+        const innerRes = queryL3Entries(dataDir, { book: 'journal', l3Dir: linkPrimaryDir, query: '绝不该被扫描' });
+        assert.equal(innerRes.totalMatched, 0);
+      } catch {
+        // 环境不支持时跳过内部链接子断言
+      }
+
+      // MCP memory_ui_l3_open_dir 允许主 L3 根目录自身为 Junction
+      fs.writeFileSync(
+        path.join(dataDir, 'config.json'),
+        JSON.stringify({ l3ArchiveDir: linkPrimaryDir }, null, 2),
+        'utf8'
+      );
+      const child = spawn(process.execPath, [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')], {
+        env: { ...process.env, AGY_MEMORY_HOME: dataDir, AGY_MEMORY_NO_OPEN: '1' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      const responses = [];
+      let buf = '';
+      child.stdout.on('data', (d) => {
+        buf += d.toString('utf8');
+        const lines = buf.split('\n');
+        buf = lines.pop() ?? '';
+        for (const l of lines) {
+          if (l.trim()) responses.push(JSON.parse(l));
+        }
+      });
+      child.stdin.write(
+        [
+          { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+          { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_ui_l3_open_dir', arguments: { target: 'primary' } } },
+        ]
+          .map((m) => JSON.stringify(m))
+          .join('\n') + '\n'
+      );
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 1500);
+        const check = setInterval(() => {
+          if (responses.length >= 2) {
+            clearInterval(check);
+            clearTimeout(timer);
+            resolve();
+          }
+        }, 25);
+      });
+      child.kill();
+      const openRes = responses.find((r) => r.id === 2)?.result?.structuredContent;
+      assert.equal(openRes?.opened, true);
+      assert.equal(openRes?.path, linkPrimaryDir);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -726,3 +726,80 @@ textarea {
   border-color: rgba(185, 28, 28, 0.45);
   background: var(--danger-bg);
 }
+
+/* L3 原话档案 Tab */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.archive-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.archive-extra-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.archive-path {
+  word-break: break-all;
+}
+
+.archive-filters {
+  gap: 6px;
+}
+
+.chip-clear-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  margin-left: 2px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.archive-body {
+  background: var(--bg-1);
+  border: 1px solid var(--bd-2);
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--fg-1);
+}
+
+.archive-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px 10px;
+  background: var(--bg-2);
+  border: 1px solid var(--bd-2);
+  border-radius: 9px;
+}
+
+.privacy-mode .archive-body,
+.privacy-mode .archive-path {
+  filter: blur(5px);
+  transition: filter 0.15s ease;
+  user-select: none;
+}
+
+.privacy-mode .card:hover .archive-body,
+.privacy-mode .card:hover .archive-path,
+.privacy-mode .archive-body:hover,
+.privacy-mode .archive-path:hover {
+  filter: none;
+  user-select: text;
+}
