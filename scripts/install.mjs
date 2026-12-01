@@ -40,6 +40,14 @@ function physicalPath(dir) {
   return path.join(physicalPath(parent), path.basename(dir));
 }
 
+function isDefaultDataDir(dataDir) {
+  const actual = physicalPath(dataDir);
+  const expected = physicalPath(path.join(os.homedir(), '.agy-memory'));
+  return process.platform === 'win32'
+    ? actual.toLowerCase() === expected.toLowerCase()
+    : actual === expected;
+}
+
 function collectInstallFiles() {
   const files = ['plugin.json', 'README.md', 'rules/AGENTS.md'];
   const visit = (rel) => {
@@ -134,11 +142,15 @@ export function installPlugin(opts = {}) {
   for (const name of ['mcp_config.json', 'hooks.json']) ordinaryFile(checkedPath(targetDir, name));
 
   ensureStore(dataDir);
+  const useDefaultDataDir = isDefaultDataDir(dataDir);
   for (const { name, source, target } of plan) {
     const content = fs.readFileSync(source);
-    if (name.startsWith('scripts/hook-')) {
-      // The host launches hooks independently from MCP and does not inherit its env.
-      atomicWriteFile(target, 'process.env.AGY_MEMORY_HOME = ' + JSON.stringify(dataDir) + ';\n' + content.toString('utf8'));
+    if (name.startsWith('scripts/hook-') && !useDefaultDataDir) {
+      // 仅在使用自定义数据目录时显式注入数据目录，默认 ~/.agy-memory 保持零硬编码以便跨机移植。
+      atomicWriteFile(
+        target,
+        'process.env.AGY_MEMORY_HOME = ' + JSON.stringify(dataDir) + ';\n' + content.toString('utf8')
+      );
     } else {
       atomicWriteFile(target, content);
     }

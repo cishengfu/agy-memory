@@ -63,3 +63,33 @@ test('Windows 批处理原样传递含空格、感叹号和百分号的安装目
   assert.equal(fs.existsSync(path.join(root, expected, 'plugin.json')), true);
   assert.equal(fs.existsSync(path.join(root, 'ledger', 'state.json')), true);
 });
+
+test('默认 ~/.agy-memory 安装不在 hook 脚本首行硬编码路径，自定义 --data-dir 才条件注入', (t) => {
+  const root = sandbox(t);
+  const env = { ...process.env, HOME: root, USERPROFILE: root };
+  delete env.AGY_MEMORY_HOME;
+
+  const defaultTarget = path.join(root, 'plugin-default');
+  const defaultRes = spawnSync(process.execPath, [cli, '--target', defaultTarget], {
+    cwd: root,
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(defaultRes.status, 0, defaultRes.stderr);
+  for (const hookName of ['hook-session-start.mjs', 'hook-pre-invocation.mjs', 'hook-stop.mjs']) {
+    const hookContent = fs.readFileSync(path.join(defaultTarget, 'scripts', hookName), 'utf8');
+    assert.equal(hookContent.includes('AGY_MEMORY_HOME ='), false, `${hookName} 不应硬编码默认路径`);
+  }
+
+  const customTarget = path.join(root, 'plugin-custom');
+  const customData = path.join(root, 'custom-ledger');
+  const customRes = spawnSync(process.execPath, [cli, '--target', customTarget, '--data-dir', customData], {
+    cwd: root,
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(customRes.status, 0, customRes.stderr);
+  const customHook = fs.readFileSync(path.join(customTarget, 'scripts', 'hook-session-start.mjs'), 'utf8');
+  assert.match(customHook.split(/\r?\n/)[0], /^process\.env\.AGY_MEMORY_HOME = /);
+  assert.equal(customHook.includes(JSON.stringify(customData)), true);
+});
