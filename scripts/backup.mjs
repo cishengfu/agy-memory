@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ensureStore, getDataDir, getDeviceId, withFileLock } from '../lib/store.mjs';
+import { ensureStore, getDataDir, getDeviceId, readLedgerConfig, withFileLock } from '../lib/store.mjs';
 
 import { redactText } from '../lib/redact.mjs';
 import { checkedPath, ordinaryFile } from '../lib/fs-safe.mjs';
@@ -106,7 +106,23 @@ export function backupLedger(opts = {}) {
     const snapshot = path.join(stage, 'snapshot');
     fs.mkdirSync(snapshot, { mode: 0o700 });
     const eligible = withFileLock(dataDir, () => {
-      copyTree(dataDir, snapshot, parts => omittedEntry(parts, slim));
+      // 自定义 L3 根也可以位于账本内部。仅排除已配置根下的双册。
+      const config = readLedgerConfig(dataDir);
+      const roots = [opts.l3Dir, process.env.AGY_MEMORY_L3_DIR, config.l3ArchiveDir,
+        ...(config.l3ExtraDirs || []), ...(process.env.AGY_MEMORY_L3_EXTRA_DIRS || '').split(path.delimiter)];
+      const key = process.platform === 'win32' ? name => name.toLowerCase() : name => name;
+      const books = new Set();
+      const ledgerPaths = new Set([dataDir, fs.realpathSync.native(dataDir)]);
+      for (const root of roots) {
+        if (typeof root !== 'string' || !root.trim()) continue;
+        const full = path.resolve(root.trim());
+        for (const ledger of ledgerPaths) {
+          if (!pathInside(ledger, full)) continue;
+          const relative = path.relative(ledger, full);
+          for (const book of ['journal', 'works']) books.add(key(path.join(relative, book)));
+        }
+      }
+      copyTree(dataDir, snapshot, parts => omittedEntry(parts, slim) || books.has(key(path.join(...parts))));
       return new Set(listBackups({ dest: destDir }).map(item => item.name));
     });
     const packed = path.join(stage, 'archive');

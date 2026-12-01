@@ -81,6 +81,7 @@ export function runAutoBackup(opts = {}) {
     dataDir,
     dest,
     keep,
+    l3Dir: opts.l3Dir,
     ...(opts.now ? { now: opts.now } : {}),
   });
 
@@ -91,6 +92,7 @@ export function runAutoBackup(opts = {}) {
       const cRes = syncBackupToRclone({
         remote: rcloneRemote,
         dataDir,
+        l3Dir: opts.l3Dir,
         localArchivePath: backupRes.archivePath,
         localArchiveName: backupRes.archiveName,
         localSizeBytes: backupRes.sizeBytes,
@@ -168,8 +170,9 @@ export function runAutoBackup(opts = {}) {
         skippedBooks: l3Res.skippedBooks,
         ...(l3Res.reason ? { reason: l3Res.reason } : {}),
       };
-    } catch {
-      const msg = 'L3 云端增量同步失败，请检查远端、认证和配额';
+    } catch (error) {
+      const msg = error?.code === 'L3_UPLOAD_WITHHELD' ? redactText(error.message)
+        : 'L3 云端增量同步失败，请检查远端、认证和配额';
       warnings.push(`云盘(rclone) L3 同步异常（不影响本地与 Git 备份）：${msg}`);
       l3CloudSummary = { attempted: true, ok: false, remote: '', error: msg };
     }

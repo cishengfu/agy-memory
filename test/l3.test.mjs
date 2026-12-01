@@ -526,6 +526,7 @@ test('L3 云同步: deriveDefaultL3Remote + syncL3ToRclone 配额自适应(full/
       dataDir,
       execRclone: (_bin, args) => {
         fullCalls.push(args);
+        if (args[0] === 'lsjson') return { status: 0, stdout: '[]' };
         if (args[0] === 'about') {
           return {
             status: 0,
@@ -553,6 +554,7 @@ test('L3 云同步: deriveDefaultL3Remote + syncL3ToRclone 配额自适应(full/
       dataDir,
       execRclone: (_bin, args) => {
         slimCalls.push(args);
+        if (args[0] === 'lsjson') return { status: 0, stdout: '[]' };
         if (args[0] === 'about') {
           return {
             status: 0,
