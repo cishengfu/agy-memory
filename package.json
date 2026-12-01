@@ -5,12 +5,13 @@
   "private": true,
   "description": "Antigravity 跨工作区轻量长期记忆插件",
   "scripts": {
-    "test": "node --test test/all.test.mjs",
+    "test": "node --test test/*.test.mjs",
     "build:ui": "node scripts/build-ui.mjs",
     "install:plugin": "node scripts/install.mjs",
     "sync": "node scripts/sync.mjs",
     "backup": "node scripts/backup.mjs",
-    "auto-backup": "node scripts/auto-backup.mjs"
+    "auto-backup": "node scripts/auto-backup.mjs",
+    "l3:backfill": "node scripts/l3-backfill.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4",

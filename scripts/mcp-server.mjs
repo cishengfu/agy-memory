@@ -105,7 +105,7 @@ const TOOLS = [
   {
     name: 'memory_recall',
     description:
-      '按关键词、工作区或 conversationId 检索跨工作区长期记忆、跨区主题页（含 1 跳 [[双链]] 自动展开）、项目地图、偏好与会话索引；传 conversationId 可抽取历史会话原话证据。',
+      '按关键词、工作区或 conversationId 检索跨工作区长期记忆、跨区主题页（含 1 跳 [[双链]] 自动展开）、项目地图、偏好与会话索引；传 conversationId 可抽取历史会话原话证据（本地缺失时自动回退 L3 档案）；显式传 books 可流式检索 L3 原话双册。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -119,7 +119,24 @@ const TOOLS = [
         },
         conversationId: {
           type: 'string',
-          description: '可选历史会话 ID（支持前缀），用于读取对应 transcript.jsonl 原话摘要。',
+          description: '可选历史会话 ID（支持前缀），用于读取对应 transcript.jsonl 或 L3 原话摘要。',
+        },
+        books: {
+          type: 'string',
+          enum: ['journal', 'works', 'both'],
+          description: '可选 L3 原话级归档检索：省略则不触碰 L3；传 journal 翻纯对话原话，传 works 翻工具执行过程，传 both 同查双册。',
+        },
+        dateFrom: {
+          type: 'string',
+          description: '可选 L3 起始日期过滤（YYYY-MM-DD，仅传 books 时生效）。',
+        },
+        dateTo: {
+          type: 'string',
+          description: '可选 L3 结束日期过滤（YYYY-MM-DD，仅传 books 时生效）。',
+        },
+        deviceId: {
+          type: 'string',
+          description: '可选 L3 设备 ID 过滤（仅传 books 时生效）。',
         },
         includeSessions: {
           type: 'boolean',
@@ -506,10 +523,19 @@ function handleToolCall(name, args = {}) {
   }
 
   if (name === 'memory_recall') {
+    for (const [k, label] of [['dateFrom', '起始日期 dateFrom'], ['dateTo', '结束日期 dateTo']]) {
+      if (typeof args[k] === 'string' && args[k].trim() && !/^\d{4}-\d{2}-\d{2}$/.test(args[k].trim())) {
+        return textResult(`${label} 必须为 YYYY-MM-DD 格式`, true);
+      }
+    }
     const output = recallMemories(dataDir, {
       query: args.query,
       workspace: args.workspace,
       conversationId: args.conversationId,
+      books: args.books,
+      dateFrom: typeof args.dateFrom === 'string' ? args.dateFrom.trim() : undefined,
+      dateTo: typeof args.dateTo === 'string' ? args.dateTo.trim() : undefined,
+      deviceId: typeof args.deviceId === 'string' ? args.deviceId.trim() : undefined,
       includeSessions: args.includeSessions,
       includeForgotten: args.includeForgotten,
       limit: args.limit,

@@ -1,5 +1,6 @@
 import { isConversationId, transcriptFile } from '../lib/transcript.mjs';
 import { ensureStore, getDataDir, upsertSession } from '../lib/store.mjs';
+import { syncTranscriptToL3 } from '../lib/l3.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
 import { finishHook, readHookStdin } from '../lib/hook-io.mjs';
 
@@ -15,13 +16,30 @@ async function main() {
         workspacePaths: payload.workspacePaths,
         cwd: payload.cwd,
       });
+      const safeTranscriptPath = transcriptFile(
+        payload.transcriptPath,
+        undefined,
+        payload.conversationId
+      );
       upsertSession(dataDir, {
         conversationId: payload.conversationId,
         workspace: ws.name,
         workspacePath: ws.path,
-        transcriptPath: transcriptFile(payload.transcriptPath, undefined, payload.conversationId),
+        transcriptPath: safeTranscriptPath,
         lastUserInput: payload.lastUserInput || '',
       });
+      if (safeTranscriptPath) {
+        try {
+          syncTranscriptToL3(dataDir, {
+            conversationId: payload.conversationId,
+            transcriptPath: safeTranscriptPath,
+            workspace: ws.name,
+            workspacePath: ws.path,
+          });
+        } catch {
+          process.stderr.write('[agy-memory:Stop] L3 归档跳过\n');
+        }
+      }
     }
 
     finishHook({});

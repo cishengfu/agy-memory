@@ -4,8 +4,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ordinaryFile, checkedPath } from '../lib/fs-safe.mjs';
 import { redactFields, redactText } from '../lib/redact.mjs';
-import { syncBackupToRclone } from '../lib/cloud.mjs';
-import { ensureStore, getDataDir } from '../lib/store.mjs';
+import {
+  deriveDefaultL3Remote,
+  hasAnyL3Archives,
+  syncBackupToRclone,
+  syncL3ToRclone,
+} from '../lib/cloud.mjs';
+import { ensureStore, getDataDir, readLedgerConfig } from '../lib/store.mjs';
 import { formatLocalISO } from '../lib/workspace.mjs';
 import { syncRepo } from './sync.mjs';
 import { backupLedger, checkBackupSource } from './backup.mjs';
@@ -23,6 +28,9 @@ import { backupLedger, checkBackupSource } from './backup.mjs';
  *   branch?: string,
  *   skipSync?: boolean,
  *   rcloneRemote?: string,
+ *   l3Remote?: string,
+ *   l3Dir?: string,
+ *   noL3Sync?: boolean,
  *   rcloneBin?: string,
  *   cloudKeepFull?: number,
  *   cloudKeepSlim?: number,
@@ -118,6 +126,55 @@ export function runAutoBackup(opts = {}) {
     }
   }
 
+  const cfg = readLedgerConfig(dataDir);
+  const explicitL3Remote = String(opts.l3Remote || cfg.l3Remote || '').trim();
+  let effectiveL3Remote = '';
+  if (!opts.noL3Sync && cfg.l3SyncEnabled !== false) {
+    if (explicitL3Remote) {
+      effectiveL3Remote = explicitL3Remote;
+    } else if (rcloneRemote && hasAnyL3Archives(dataDir, opts.l3Dir)) {
+      try {
+        effectiveL3Remote = deriveDefaultL3Remote(rcloneRemote);
+      } catch {
+        effectiveL3Remote = '';
+      }
+    }
+  }
+
+  let l3CloudSummary = { attempted: false, ok: false, skipped: true };
+  if (effectiveL3Remote) {
+    l3CloudSummary = { attempted: true, ok: false, skipped: false };
+    try {
+      const l3Res = syncL3ToRclone({
+        remote: effectiveL3Remote,
+        dataDir,
+        l3Dir: opts.l3Dir,
+        rcloneBin: opts.rcloneBin,
+        slimTotalBytes: opts.slimTotalBytes,
+        slimFreeBytes: opts.slimFreeBytes,
+        minFreeSkipBytes: opts.minFreeSkipBytes,
+        execRclone: opts.execRclone,
+      });
+      if (Array.isArray(l3Res.warnings) && l3Res.warnings.length > 0) {
+        warnings.push(...l3Res.warnings);
+      }
+      l3CloudSummary = {
+        attempted: true,
+        ok: true,
+        skipped: Boolean(l3Res.skipped),
+        mode: l3Res.mode,
+        remote: l3Res.remote,
+        syncedBooks: l3Res.syncedBooks,
+        skippedBooks: l3Res.skippedBooks,
+        ...(l3Res.reason ? { reason: l3Res.reason } : {}),
+      };
+    } catch {
+      const msg = 'L3 云端增量同步失败，请检查远端、认证和配额';
+      warnings.push(`云盘(rclone) L3 同步异常（不影响本地与 Git 备份）：${msg}`);
+      l3CloudSummary = { attempted: true, ok: false, remote: '', error: msg };
+    }
+  }
+
   const logEntry = {
     ts: formatLocalISO(opts.now ? new Date(opts.now) : new Date()),
     ok: true,
@@ -130,6 +187,7 @@ export function runAutoBackup(opts = {}) {
       rotatedRemoved: backupRes.rotatedRemoved,
     },
     ...(rcloneRemote ? { cloud: cloudSummary } : {}),
+    ...(effectiveL3Remote ? { l3Cloud: l3CloudSummary } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 
@@ -144,6 +202,7 @@ export function runAutoBackup(opts = {}) {
     sync: syncSummary,
     backup: backupRes,
     cloud: cloudSummary,
+    l3Cloud: l3CloudSummary,
     warnings,
     logPath: path.join(dataDir, 'backup.log'),
   };
@@ -159,6 +218,9 @@ function parseCliArgs(argv) {
     else if (a === '--branch' && argv[i + 1]) flags.branch = argv[++i];
     else if (a === '--skip-sync') flags.skipSync = true;
     else if (a === '--rclone-remote' && argv[i + 1]) flags.rcloneRemote = argv[++i];
+    else if (a === '--l3-remote' && argv[i + 1]) flags.l3Remote = argv[++i];
+    else if (a === '--l3-dir' && argv[i + 1]) flags.l3Dir = argv[++i];
+    else if (a === '--no-l3-sync') flags.noL3Sync = true;
     else if (a === '--rclone-bin' && argv[i + 1]) flags.rcloneBin = argv[++i];
     else if (a === '--cloud-keep-full' && argv[i + 1]) flags.cloudKeepFull = Number(argv[++i]);
     else if (a === '--cloud-keep-slim' && argv[i + 1]) flags.cloudKeepSlim = Number(argv[++i]);
@@ -178,10 +240,18 @@ if (isMain) {
         : res.cloud.skipped
           ? `安全跳过(${res.cloud.reason})`
           : `成功(${res.cloud.mode === 'slim' ? '缩减型' : '完整型'}, 保留${res.cloud.keptCount}/${res.cloud.keep}份)`;
+    const l3Label = !res.l3Cloud.attempted
+      ? '未启用'
+      : !res.l3Cloud.ok
+        ? '已跳过(见告警)'
+        : res.l3Cloud.skipped
+          ? `安全跳过(${res.l3Cloud.reason})`
+          : `成功(${(res.l3Cloud.syncedBooks || []).join('+')})`;
     console.log(
       `自动备份完成: ${res.backup.archivePath} (${(res.backup.sizeBytes / 1024).toFixed(1)} KB)` +
         `｜Git 同步: ${res.sync.skipped ? '未启用' : res.sync.ok ? '成功' : '已跳过(见告警)'}` +
-        `｜云端(rclone): ${cloudLabel}`
+        `｜云端(rclone): ${cloudLabel}` +
+        `｜L3 增量: ${l3Label}`
     );
     if (res.warnings.length > 0) {
       for (const w of res.warnings) {

@@ -283,20 +283,26 @@ export function buildScheduleHint(opts = {}) {
   const time = /^\d{2}:\d{2}$/.test(String(opts.time || '')) ? String(opts.time) : '22:00';
   const keep = Number(opts.keep) >= 1 ? Math.floor(Number(opts.keep)) : 14;
   const rcloneRemote = String(opts.rcloneRemote || '').trim();
+  const l3Remote = String(opts.l3Remote || '').trim();
   const cloudKeepFull = Number(opts.cloudKeepFull) >= 1 ? Math.floor(Number(opts.cloudKeepFull)) : 30;
   const cloudKeepSlim = Number(opts.cloudKeepSlim) >= 1 ? Math.floor(Number(opts.cloudKeepSlim)) : 7;
   const scriptPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'auto-backup.mjs');
 
   if (rcloneRemote) parseBackupRemote(rcloneRemote);
-  for (const value of [dataDir, destDir, process.execPath, scriptPath, rcloneRemote]) {
+  if (l3Remote) parseBackupRemote(l3Remote);
+  for (const value of [dataDir, destDir, process.execPath, scriptPath, rcloneRemote, l3Remote]) {
     if (/[\x00-\x1f\x22\x27\x60$%!&|<>^()]/.test(value)) throw new Error('路径含有无法安全写入计划命令的字符');
   }
-  const winCloudFlags = rcloneRemote
-    ? ` --rclone-remote \\"${rcloneRemote}\\" --cloud-keep-full ${cloudKeepFull} --cloud-keep-slim ${cloudKeepSlim}`
-    : '';
-  const unixCloudFlags = rcloneRemote
-    ? ` --rclone-remote "${rcloneRemote}" --cloud-keep-full ${cloudKeepFull} --cloud-keep-slim ${cloudKeepSlim}`
-    : '';
+  const winCloudFlags =
+    (rcloneRemote
+      ? ` --rclone-remote \\"${rcloneRemote}\\" --cloud-keep-full ${cloudKeepFull} --cloud-keep-slim ${cloudKeepSlim}`
+      : '') +
+    (l3Remote ? ` --l3-remote \\"${l3Remote}\\"` : '');
+  const unixCloudFlags =
+    (rcloneRemote
+      ? ` --rclone-remote "${rcloneRemote}" --cloud-keep-full ${cloudKeepFull} --cloud-keep-slim ${cloudKeepSlim}`
+      : '') +
+    (l3Remote ? ` --l3-remote "${l3Remote}"` : '');
 
   const windowsSchtasks =
     `schtasks /Create /TN "AGY-Memory-AutoBackup" /SC DAILY /ST ${time} /F /TR ` +
@@ -307,7 +313,7 @@ export function buildScheduleHint(opts = {}) {
     `${Number(mm)} ${Number(hh)} * * * "${process.execPath}" "${scriptPath}" ` +
     `--data-dir "${dataDir}" --dest "${destDir}" --keep ${keep}${unixCloudFlags}`;
 
-  return { windowsSchtasks, unixCron, destDir, dataDir, time, keep, rcloneRemote };
+  return { windowsSchtasks, unixCron, destDir, dataDir, time, keep, rcloneRemote, l3Remote };
 }
 
 function parseCliArgs(argv) {
@@ -325,6 +331,7 @@ function parseCliArgs(argv) {
     else if (a === '--slim') flags.slim = true;
     else if (a === '--force') flags.force = true;
     else if (a === '--rclone-remote' && argv[i + 1]) flags.rcloneRemote = argv[++i];
+    else if (a === '--l3-remote' && argv[i + 1]) flags.l3Remote = argv[++i];
     else if (a === '--cloud-keep-full' && argv[i + 1]) flags.cloudKeepFull = Number(argv[++i]);
     else if (a === '--cloud-keep-slim' && argv[i + 1]) flags.cloudKeepSlim = Number(argv[++i]);
     else if (!a.startsWith('--')) positionals.push(a);
@@ -370,6 +377,7 @@ if (isMain) {
         time: flags.time,
         keep: flags.keep,
         rcloneRemote: flags.rcloneRemote,
+        l3Remote: flags.l3Remote,
         cloudKeepFull: flags.cloudKeepFull,
         cloudKeepSlim: flags.cloudKeepSlim,
       });
