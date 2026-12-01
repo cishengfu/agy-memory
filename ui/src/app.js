@@ -143,6 +143,14 @@ function syncL3FilterInputs() {
   if (toEl) state.l3DateTo = toEl.value;
 }
 
+/**
+ * 判断报错是否由热装升级后后台旧 MCP 常驻进程尚未重启导致（新工具尚未注册）。
+ * @param {string} msg
+ */
+function isMcpToolNotFoundError(msg) {
+  return /not found on mcp server|未知工具/i.test(String(msg || ''));
+}
+
 async function loadL3Archive(opts = {}) {
   const seq = ++state.l3LoadSeq;
   state.l3Loading = true;
@@ -628,7 +636,12 @@ function mountShell() {
         const res = await callAppTool('memory_ui_l3_open_dir', { target: targetDir });
         showToast(res?.path ? `已打开目录：${res.path}` : '已打开归档目录');
       } catch (err) {
-        showToast(err?.message || '打开目录失败');
+        const msg = err?.message || '打开目录失败';
+        showToast(
+          isMcpToolNotFoundError(msg)
+            ? '后台 MCP 进程仍为旧版本（本地文件完好），请重启 Antigravity 后再试'
+            : msg
+        );
       }
       return;
     }
@@ -1610,6 +1623,8 @@ function renderSessionsTab(snap) {
 
 function renderArchiveTab(snap) {
   const stats = state.l3Stats;
+  const hasStats = Boolean(stats);
+  const isStaleMcp = Boolean(state.l3Error && isMcpToolNotFoundError(state.l3Error));
   const journalStats = stats?.books?.journal || { files: 0, bytes: 0, earliestDate: '', latestDate: '' };
   const worksStats = stats?.books?.works || { files: 0, bytes: 0, earliestDate: '', latestDate: '' };
   const extraRoots = stats?.extraRoots || [];
@@ -1618,6 +1633,42 @@ function renderArchiveTab(snap) {
     if (!b.earliestDate && !b.latestDate) return '暂无分片';
     return b.earliestDate === b.latestDate ? b.latestDate : `${b.earliestDate} ~ ${b.latestDate}`;
   };
+
+  const renderBookMetric = (label, bookStats) => {
+    const valText = hasStats
+      ? `${bookStats.files} 文件 · ${formatBytes(bookStats.bytes)}`
+      : state.l3Error
+        ? '未读取'
+        : '读取中...';
+    const subText = hasStats
+      ? dateRangeText(bookStats)
+      : state.l3Error
+        ? isStaleMcp
+          ? '本地档案未受影响，请重启客户端刷新 MCP'
+          : '统计读取失败'
+        : '—';
+    return `
+      <div class="metric-box">
+        <div class="metric-lbl">${escapeHtml(label)}</div>
+        <div class="metric-val tabular-nums" style="font-size:15px;margin-top:2px;">${escapeHtml(valText)}</div>
+        <div class="brand-sub tabular-nums">${escapeHtml(subText)}</div>
+      </div>
+    `;
+  };
+
+  const summaryBadgeHtml = hasStats
+    ? `<span class="badge tabular-nums">共 ${stats.totalFiles} 分片 · ${formatBytes(stats.totalBytes)}</span>`
+    : state.l3Error
+      ? `<span class="badge badge-warn">${isStaleMcp ? '后端 MCP 待重启' : '统计暂不可用'}</span>`
+      : '<span class="badge">读取中...</span>';
+
+  const primaryRootText = stats?.primaryRoot
+    ? stats.primaryRoot
+    : state.l3Error
+      ? isStaleMcp
+        ? '后端 MCP 未刷新（请重启 Antigravity 加载新版服务）'
+        : '读取失败'
+      : '加载中...';
 
   const extraHtml =
     extraRoots.length > 0
@@ -1634,26 +1685,18 @@ function renderArchiveTab(snap) {
       <div class="card-head">
         <div class="meta-row">
           <strong>L3 原话级双册归档</strong>
-          <span class="badge tabular-nums">共 ${stats ? stats.totalFiles : '—'} 分片 · ${stats ? formatBytes(stats.totalBytes) : '—'}</span>
+          ${summaryBadgeHtml}
         </div>
         <div class="meta-row">
           <button type="button" class="btn btn-sm" data-action="l3-copy-path" ${stats?.primaryRoot ? '' : 'disabled'}>复制路径</button>
-          <button type="button" class="btn btn-sm" data-action="l3-open-dir" data-target="primary">打开目录</button>
+          <button type="button" class="btn btn-sm" data-action="l3-open-dir" data-target="primary"${isStaleMcp ? ' disabled title="后台 MCP 进程仍为旧版本，请重启 Antigravity 后使用"' : ''}>打开目录</button>
         </div>
       </div>
       <div class="archive-status-grid">
-        <div class="metric-box">
-          <div class="metric-lbl">日记本 (journal · 纯对话原话)</div>
-          <div class="metric-val tabular-nums" style="font-size:15px;margin-top:2px;">${journalStats.files} 文件 · ${formatBytes(journalStats.bytes)}</div>
-          <div class="brand-sub tabular-nums">${escapeHtml(dateRangeText(journalStats))}</div>
-        </div>
-        <div class="metric-box">
-          <div class="metric-lbl">事记本 (works · 工具/思考流水)</div>
-          <div class="metric-val tabular-nums" style="font-size:15px;margin-top:2px;">${worksStats.files} 文件 · ${formatBytes(worksStats.bytes)}</div>
-          <div class="brand-sub tabular-nums">${escapeHtml(dateRangeText(worksStats))}</div>
-        </div>
+        ${renderBookMetric('日记本 (journal · 纯对话原话)', journalStats)}
+        ${renderBookMetric('事记本 (works · 工具/思考流水)', worksStats)}
       </div>
-      <div class="brand-sub" style="margin-top:6px;">主归档路径：<span class="mono archive-path">${escapeHtml(stats?.primaryRoot || '加载中...')}</span></div>
+      <div class="brand-sub" style="margin-top:6px;">主归档路径：<span class="mono archive-path">${escapeHtml(primaryRootText)}</span></div>
       ${extraHtml}
     </div>
   `;
@@ -1700,6 +1743,9 @@ function renderArchiveTab(snap) {
     return `${statusCard}${filterBar}<div class="empty-box">正在流式检索 L3 原话档案...</div>`;
   }
   if (state.l3Error) {
+    if (isStaleMcp) {
+      return `${statusCard}${filterBar}<div class="empty-box"><div>后台 MCP 进程仍为旧版本，尚未加载新版 L3 接口（本地记忆与 L3 原话文件均完好无损）。请完整退出并重启 Antigravity（或在插件管理中重载 agy-memory），即可恢复统计与跳转目录功能。</div><div class="brand-sub mono" style="margin-top:6px;">${escapeHtml(state.l3Error)}</div></div>`;
+    }
     return `${statusCard}${filterBar}<div class="empty-box">${escapeHtml(state.l3Error)}</div>`;
   }
 

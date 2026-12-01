@@ -839,8 +839,12 @@ test('L3 原话档案面板闭环: getL3ArchiveStats + queryL3Entries 分页脱�
 
     // 校验构建后的单文件 HTML
     const builtHtml = fs.readFileSync(path.join(REPO_ROOT, 'ui', 'dashboard.html'), 'utf8');
+    const appSource = fs.readFileSync(path.join(REPO_ROOT, 'ui', 'src', 'app.js'), 'utf8');
     assert.equal(builtHtml.includes('原话档案'), true);
     assert.equal(builtHtml.includes('memory_ui_l3_query'), true);
+    assert.equal(builtHtml.includes('not found on mcp server'), true);
+    assert.equal(appSource.includes('后端 MCP 待重启'), true);
+    assert.equal(appSource.includes('未读取'), true);
     assert.equal(/https?:\/\/cdn/i.test(builtHtml), false);
   } finally {
     fs.rmSync(dataDir, { recursive: true, force: true });

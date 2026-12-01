@@ -1,6 +1,6 @@
 {
   "name": "agy-memory",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "private": true,
   "description": "Antigravity 跨工作区轻量长期记忆插件",
