@@ -16,6 +16,7 @@ import {
 import { recallMemories } from '../lib/recall.mjs';
 import { auditMemories } from '../lib/audit.mjs';
 import { buildDashboardSnapshot } from '../lib/dashboard.mjs';
+import { commitImportData, parseImportMarkdown } from '../lib/import.mjs';
 import { listTopics, readTopic, writeTopic } from '../lib/topics.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
 
@@ -201,7 +202,8 @@ const TOOLS = [
         },
         content: {
           type: 'string',
-          description: '主题正文 Markdown（write 时必填，建议要点附来源标注如「（来源:[工作区]）」并用 [[主题名]] 互连）。',
+          description:
+            '主题正文 Markdown（write 时必填；建议要点附来源标注如「（来源:[工作区]）」、关键拍板/踩坑可保留原话摘录与出处 id，推翻旧假设时记录「旧认知 → 实测证伪 → 现行结论」演变史，并用 [[主题名]] 互连）。',
         },
         mode: {
           type: 'string',
@@ -331,6 +333,49 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'memory_ui_import_preview',
+    description: '（仅面板调用）解析并预览待导入的 Markdown 文本（主题页或批量记忆条目），附脱敏与凭据拦截告警。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        markdown: { type: 'string' },
+        mode: { type: 'string', enum: ['auto', 'topic', 'memories'] },
+        defaultWorkspace: { type: 'string' },
+        defaultCategory: {
+          type: 'string',
+          enum: ['decision', 'lesson', 'architecture', 'workflow', 'note'],
+        },
+      },
+      required: ['markdown'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'memory_ui_import_commit',
+    description: '（仅面板调用）将用户确认的 Markdown 导入预览结果正式落盘为主题页或跨工作区记忆条目。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['topic', 'memories'] },
+        topic: { type: 'object' },
+        items: {
+          type: 'array',
+          items: { type: 'object' },
+        },
+      },
+      required: ['mode'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
 ];
 
 /**
@@ -382,8 +427,21 @@ function handleToolCall(name, args = {}) {
       continue;
     }
     const value = args[key];
-    const valid = rule.type === 'array' ? Array.isArray(value) && value.every(v => typeof v === 'string') :
-      rule.type === 'integer' ? Number.isSafeInteger(value) : typeof value === rule.type;
+    let valid = false;
+    if (rule.type === 'array') {
+      const itemType = rule.items?.type || 'string';
+      valid =
+        Array.isArray(value) &&
+        value.every((v) =>
+          itemType === 'object' ? Boolean(v) && typeof v === 'object' && !Array.isArray(v) : typeof v === itemType
+        );
+    } else if (rule.type === 'object') {
+      valid = Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+    } else if (rule.type === 'integer') {
+      valid = Number.isSafeInteger(value);
+    } else {
+      valid = typeof value === rule.type;
+    }
     if (!valid || (rule.enum && !rule.enum.includes(value))) return textResult(`参数无效 ${key}`, true);
   }
   if (name === 'memory_remember' || (name === 'memory_topic' && args.action === 'write')) {
@@ -654,6 +712,25 @@ function handleToolCall(name, args = {}) {
     return appResult(JSON.stringify(payload), payload);
   }
 
+  if (name === 'memory_ui_import_preview') {
+    const preview = parseImportMarkdown(args.markdown, {
+      mode: args.mode,
+      defaultWorkspace: args.defaultWorkspace,
+      defaultCategory: args.defaultCategory,
+      dataDir,
+    });
+    return appResult(JSON.stringify(preview), preview);
+  }
+
+  if (name === 'memory_ui_import_commit') {
+    const res = commitImportData(dataDir, {
+      mode: args.mode,
+      topic: args.topic,
+      items: args.items,
+    });
+    return appResult(JSON.stringify(res), res);
+  }
+
   return textResult(`未知工具：${name}`, true);
 }
 
@@ -676,6 +753,10 @@ const PUBLIC_TOOL_ERRORS = new Set([
   '获取记忆账本写锁超时，请稍后重试',
   '会话索引含损坏行，保留原文件',
   'state.json 格式异常，保留原文件',
+  '导入 Markdown 内容不能为空',
+  '导入 Markdown 超过 256KB 上限，请分批导入',
+  '导入条目数量超过单次 100 条上限，请分批导入',
+  '没有可导入的有效条目（请先移除含凭据内容或补充正文）',
 ]);
 
 /**

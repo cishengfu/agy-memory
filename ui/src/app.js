@@ -20,6 +20,22 @@ const CATEGORY_LABELS = {
   note: '笔记',
 };
 
+function loadPrivacyPref() {
+  try {
+    return window.sessionStorage?.getItem('agy_memory_privacy') === '1';
+  } catch {
+    return false;
+  }
+}
+
+function savePrivacyPref(enabled) {
+  try {
+    window.sessionStorage?.setItem('agy_memory_privacy', enabled ? '1' : '0');
+  } catch {
+    // 忽略沙盒环境下无 sessionStorage 异常
+  }
+}
+
 const state = {
   activeTab: 'memories',
   workspace: '',
@@ -27,6 +43,20 @@ const state = {
   category: '',
   includeForgotten: false,
   includeSuperseded: false,
+  privacyMode: loadPrivacyPref(),
+  topicViewMode: 'split',
+  graphKey: '',
+  graphNodes: [],
+  graphEdges: [],
+  graphHoverSlug: '',
+  importOpen: false,
+  importText: '',
+  importMode: 'auto',
+  importWorkspace: 'global',
+  importCategory: 'lesson',
+  importPreview: null,
+  importLoading: false,
+  importCommitting: false,
   snapshot: null,
   selectedTopicSlug: '',
   topicDetail: null,
@@ -46,7 +76,7 @@ const state = {
   fallbackTimer: null,
 };
 
-const app = new App({ name: 'agy-memory-dashboard', version: '0.4.0' }, {});
+const app = new App({ name: 'agy-memory-dashboard', version: '0.6.0' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -311,11 +341,14 @@ function mountShell() {
         </div>
       </div>
       <div class="header-actions">
+        <button type="button" id="btn-import-toggle" class="btn">导入 MD</button>
+        <button type="button" id="btn-privacy" class="btn" title="录屏或演示时默认模糊敏感正文与 ID，鼠标悬停单项可临时查看">隐私遮罩</button>
         <button type="button" id="btn-refresh" class="btn">刷新</button>
       </div>
     </header>
     <div id="stats-row" class="stats-row"></div>
     <nav id="tabs-row" class="tabs"></nav>
+    <div id="import-drawer" class="import-drawer hidden"></div>
     <div id="toolbar-row" class="toolbar">
       <input id="search-input" class="input search-input" type="search" placeholder="搜索记忆、工作区、标签或主题（支持中文无空格）..." />
       <select id="ws-select" class="select" aria-label="工作区筛选"></select>
@@ -337,6 +370,21 @@ function mountShell() {
   document.getElementById('btn-refresh')?.addEventListener('click', () => {
     loadSnapshot();
     if (state.activeTab === 'audit') runAudit({ manual: true });
+  });
+
+  document.getElementById('btn-privacy')?.addEventListener('click', () => {
+    state.privacyMode = !state.privacyMode;
+    savePrivacyPref(state.privacyMode);
+    syncPrivacyUi();
+    showToast(state.privacyMode ? '隐私遮罩已开启（悬停单项可临时查看）' : '隐私遮罩已关闭');
+  });
+
+  document.getElementById('btn-import-toggle')?.addEventListener('click', () => {
+    state.importOpen = !state.importOpen;
+    if (state.importOpen && state.workspace) {
+      state.importWorkspace = state.workspace;
+    }
+    renderImportDrawer();
   });
 
   document.getElementById('search-input')?.addEventListener('input', (e) => {
@@ -431,6 +479,37 @@ function mountShell() {
       return;
     }
 
+    if (action === 'topic-view-mode') {
+      const mode = target.getAttribute('data-mode');
+      if (mode === 'split' || mode === 'graph') {
+        state.topicViewMode = mode;
+        renderContent();
+      }
+      return;
+    }
+
+    if (action === 'reset-graph') {
+      state.graphKey = '';
+      renderContent();
+      return;
+    }
+
+    if (action === 'import-close') {
+      state.importOpen = false;
+      renderImportDrawer();
+      return;
+    }
+
+    if (action === 'import-preview') {
+      await runImportPreview();
+      return;
+    }
+
+    if (action === 'import-commit') {
+      await runImportCommit();
+      return;
+    }
+
     if (action === 'ask-ai-cleanup') {
       if (!state.canSendMessage) return;
       try {
@@ -452,8 +531,224 @@ function mountShell() {
   });
 }
 
+function syncPrivacyUi() {
+  const root = document.getElementById('root');
+  if (root) {
+    root.className = `app-shell${state.privacyMode ? ' privacy-mode' : ''}`;
+  }
+  const btn = document.getElementById('btn-privacy');
+  if (btn) {
+    btn.className = `btn${state.privacyMode ? ' btn-primary' : ''}`;
+    btn.textContent = state.privacyMode ? '隐私遮罩：开' : '隐私遮罩';
+  }
+}
+
+function renderImportDrawer() {
+  const el = document.getElementById('import-drawer');
+  const toggleBtn = document.getElementById('btn-import-toggle');
+  if (toggleBtn) {
+    toggleBtn.className = `btn${state.importOpen ? ' btn-primary' : ''}`;
+  }
+  if (!el) return;
+  if (!state.importOpen) {
+    el.className = 'import-drawer hidden';
+    return;
+  }
+  el.className = 'import-drawer';
+
+  const workspaces = ['global', ...(state.snapshot?.workspaces || []).filter((w) => w !== 'global')];
+  const wsOptions = workspaces
+    .map(
+      (w) =>
+        `<option value="${escapeHtml(w)}"${w === state.importWorkspace ? ' selected' : ''}>${escapeHtml(w)}</option>`
+    )
+    .join('');
+
+  const p = state.importPreview;
+  let previewHtml = '';
+  if (p) {
+    if (p.resolvedMode === 'topic' && p.topic) {
+      const t = p.topic;
+      previewHtml = `
+        <div class="import-preview-box">
+          <div class="meta-row">
+            <span class="badge badge-accent">主题页模式</span>
+            <strong>[[${escapeHtml(t.name)}]]</strong>
+            ${t.willOverwrite ? `<span class="badge badge-warn">将覆盖已有主题「${escapeHtml(t.existingTitle)}」（保留 .bak）</span>` : '<span class="badge badge-ok">新建主题页</span>'}
+            ${t.hasSecret ? '<span class="badge badge-danger">含可疑凭据，已阻断导入</span>' : ''}
+          </div>
+          ${(t.outLinks || []).length ? `<div class="brand-sub" style="margin-top:4px;">识别双链：${t.outLinks.map((l) => `[[${escapeHtml(l.raw)}]]`).join(' ')}</div>` : ''}
+          <div class="topic-body" style="max-height:140px;overflow:auto;">${escapeHtml(t.content)}</div>
+        </div>
+      `;
+    } else if (p.resolvedMode === 'memories') {
+      const itemsHtml = (p.items || [])
+        .map(
+          (it, idx) => `
+          <div class="import-preview-item${it.hasSecret ? ' blocked' : ''}">
+            <div class="meta-row">
+              <span class="badge">#${idx + 1}</span>
+              <span class="badge badge-accent">${escapeHtml(it.workspace)}</span>
+              <span class="badge">${escapeHtml(CATEGORY_LABELS[it.category] || it.category)}</span>
+              ${(it.tags || []).map((tg) => `<span class="badge">#${escapeHtml(tg)}</span>`).join('')}
+              ${it.hasSecret ? '<span class="badge badge-danger">含可疑凭据（提交时跳过）</span>' : ''}
+            </div>
+            <div style="margin-top:4px;font-weight:600;">${escapeHtml(it.summary)}</div>
+            ${it.detail ? `<div class="brand-sub" style="margin-top:2px;white-space:pre-wrap;">${escapeHtml(it.detail)}</div>` : ''}
+          </div>
+        `
+        )
+        .join('');
+      previewHtml = `
+        <div class="import-preview-box">
+          <div class="meta-row">
+            <span class="badge badge-accent">批量记忆模式</span>
+            <span class="badge badge-ok">可导入 ${p.validCount} 条</span>
+            ${p.secretBlockedCount > 0 ? `<span class="badge badge-danger">凭据拦截 ${p.secretBlockedCount} 条</span>` : ''}
+            ${p.truncatedCount > 0 ? `<span class="badge badge-warn">超单次百条上限已截断 ${p.truncatedCount} 条</span>` : ''}
+          </div>
+          <div class="import-preview-list">${itemsHtml || '<div class="brand-sub">未解析出有效记忆条目。</div>'}</div>
+        </div>
+      `;
+    }
+  }
+
+  const canCommit = Boolean(p && p.validCount > 0 && !state.importCommitting && !state.importLoading);
+  el.innerHTML = `
+    <div class="import-head">
+      <div class="meta-row">
+        <strong>Markdown 导入</strong>
+        <span class="brand-sub">支持跨区主题页（Frontmatter / [[双链]]）或记忆列表（- 列表 / ## 小节）</span>
+      </div>
+      <div class="meta-row">
+        <input type="file" id="import-file-input" accept=".md,.markdown,.txt" style="font-size:11.5px;max-width:210px;" />
+        <button type="button" class="btn btn-sm" data-action="import-close">收起</button>
+      </div>
+    </div>
+    <textarea id="import-textarea" class="textarea" placeholder="在此粘贴 Markdown 内容，或点击右上角选择本地 .md 文件（单次上限 256KB / 100 条）...">${escapeHtml(state.importText)}</textarea>
+    <div class="import-controls">
+      <select id="import-mode-select" class="select" aria-label="导入模式">
+        <option value="auto"${state.importMode === 'auto' ? ' selected' : ''}>自动识别模式</option>
+        <option value="memories"${state.importMode === 'memories' ? ' selected' : ''}>批量导入记忆条目</option>
+        <option value="topic"${state.importMode === 'topic' ? ' selected' : ''}>导入为跨区主题页</option>
+      </select>
+      <select id="import-ws-select" class="select" aria-label="默认工作区">${wsOptions}</select>
+      <select id="import-cat-select" class="select" aria-label="默认记忆分类">
+        <option value="lesson"${state.importCategory === 'lesson' ? ' selected' : ''}>经验/坑 (lesson)</option>
+        <option value="decision"${state.importCategory === 'decision' ? ' selected' : ''}>拍板 (decision)</option>
+        <option value="architecture"${state.importCategory === 'architecture' ? ' selected' : ''}>架构 (architecture)</option>
+        <option value="workflow"${state.importCategory === 'workflow' ? ' selected' : ''}>流程 (workflow)</option>
+        <option value="note"${state.importCategory === 'note' ? ' selected' : ''}>笔记 (note)</option>
+      </select>
+      <button type="button" class="btn" data-action="import-preview" ${state.importLoading ? 'disabled' : ''}>${state.importLoading ? '解析中...' : '解析预览'}</button>
+      <button type="button" class="btn btn-primary" data-action="import-commit" ${canCommit ? '' : 'disabled'}>${state.importCommitting ? '导入中...' : '确认导入'}</button>
+    </div>
+    ${previewHtml}
+  `;
+
+  document.getElementById('import-textarea')?.addEventListener('input', (e) => {
+    state.importText = e.target.value;
+    state.importPreview = null;
+  });
+  document.getElementById('import-mode-select')?.addEventListener('change', (e) => {
+    state.importMode = e.target.value;
+    state.importPreview = null;
+  });
+  document.getElementById('import-ws-select')?.addEventListener('change', (e) => {
+    state.importWorkspace = e.target.value;
+    state.importPreview = null;
+  });
+  document.getElementById('import-cat-select')?.addEventListener('change', (e) => {
+    state.importCategory = e.target.value;
+    state.importPreview = null;
+  });
+  document.getElementById('import-file-input')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 256 * 1024) {
+      showToast('所选文件超过 256KB 上限，请拆分后导入');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      state.importText = String(reader.result || '');
+      state.importPreview = null;
+      renderImportDrawer();
+      showToast(`已读取文件：${file.name}`);
+    };
+    reader.readAsText(file, 'utf8');
+  });
+}
+
+async function runImportPreview() {
+  const textarea = document.getElementById('import-textarea');
+  if (textarea) state.importText = textarea.value;
+  if (!state.importText.trim()) {
+    showToast('请先粘贴 Markdown 内容或选择本地 .md 文件');
+    return;
+  }
+  state.importLoading = true;
+  renderImportDrawer();
+  try {
+    const preview = await callAppTool('memory_ui_import_preview', {
+      markdown: state.importText,
+      mode: state.importMode,
+      defaultWorkspace: state.importWorkspace,
+      defaultCategory: state.importCategory,
+    });
+    state.importPreview = preview;
+    if (preview?.validCount === 0) {
+      showToast('未发现可导入的有效内容（请检查凭据告警或正文）');
+    }
+  } catch (err) {
+    showToast(err?.message || '解析预览失败');
+  } finally {
+    state.importLoading = false;
+    renderImportDrawer();
+  }
+}
+
+async function runImportCommit() {
+  const p = state.importPreview;
+  if (!p || p.validCount <= 0 || state.importCommitting) return;
+  state.importCommitting = true;
+  renderImportDrawer();
+  try {
+    const args =
+      p.resolvedMode === 'topic'
+        ? { mode: 'topic', topic: p.topic }
+        : { mode: 'memories', items: (p.items || []).filter((it) => !it.hasSecret) };
+    const res = await callAppTool('memory_ui_import_commit', args);
+    const msg =
+      res?.mode === 'topic'
+        ? `已导入跨区主题页 [[${res.results?.[0]?.title || p.topic?.name}]]`
+        : `已成功导入 ${res?.importedCount || 0} 条记忆${res?.skippedSecrets ? `（跳过 ${res.skippedSecrets} 条含凭据条目）` : ''}`;
+    showToast(msg);
+    state.importOpen = false;
+    state.importText = '';
+    state.importPreview = null;
+    if (res?.mode === 'topic' && res.results?.[0]?.slug) {
+      state.activeTab = 'topics';
+      state.selectedTopicSlug = res.results[0].slug;
+    }
+    await loadSnapshot();
+  } catch (err) {
+    showToast(err?.message || '导入落盘失败');
+  } finally {
+    state.importCommitting = false;
+    renderImportDrawer();
+  }
+}
+
 function renderTabsAndToolbar() {
   mountShell();
+  syncPrivacyUi();
+  if (state.importOpen && document.activeElement?.id !== 'import-textarea') {
+    renderImportDrawer();
+  } else {
+    const toggleBtn = document.getElementById('btn-import-toggle');
+    if (toggleBtn) toggleBtn.className = `btn${state.importOpen ? ' btn-primary' : ''}`;
+  }
   const snap = state.snapshot;
   const ledgerEl = document.getElementById('ledger-path');
   if (ledgerEl && snap?.dataDir) {
@@ -655,30 +950,389 @@ function renderTopicsTab(snap) {
         .join('')}</div>`
     : '';
 
-  return `
-    <div class="topics-layout">
-      <div>${listHtml}</div>
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title" style="font-size:15px;">[[${escapeHtml(viewTopic.title)}]]</h2>
-            <div class="meta-row">
-              ${viewTopic.pin ? '<span class="badge badge-accent">📌 置顶</span>' : ''}
-              ${viewTopic.updated ? `<span class="badge">更新：${escapeHtml(viewTopic.updated)}</span>` : ''}
-              ${(viewTopic.workspaces || []).map((w) => `<span class="badge">${escapeHtml(w)}</span>`).join('')}
-              ${(viewTopic.aliases || []).map((a) => `<span class="badge">别名:${escapeHtml(a)}</span>`).join('')}
-              ${viewTopic.parseError ? '<span class="badge badge-warn">Frontmatter 异常</span>' : ''}
-            </div>
-          </div>
-          <button type="button" class="btn btn-sm" data-action="open-topic" data-topic="${escapeHtml(viewTopic.slug)}">加载关联记忆</button>
-        </div>
-        <div class="topic-body">${renderTopicBodyHtml(viewTopic.body, outLinks)}</div>
-        ${outHtml}
-        ${inHtml}
-        ${relMemHtml}
-      </section>
+  const viewBarHtml = `
+    <div class="topic-view-bar">
+      <div class="meta-row">
+        <button type="button" class="btn btn-sm${state.topicViewMode === 'split' ? ' btn-primary' : ''}" data-action="topic-view-mode" data-mode="split">列表详情</button>
+        <button type="button" class="btn btn-sm${state.topicViewMode === 'graph' ? ' btn-primary' : ''}" data-action="topic-view-mode" data-mode="graph">✨ 双链星图</button>
+        ${state.topicViewMode === 'graph' ? '<button type="button" class="btn btn-sm" data-action="reset-graph">重置布局</button>' : ''}
+      </div>
+      ${
+        state.topicViewMode === 'graph'
+          ? `<div class="graph-legend">
+              <span><i class="legend-dot" style="background:var(--accent)"></i>置顶/普通主题</span>
+              <span><i class="legend-dot" style="background:var(--fg-3)"></i>孤儿页</span>
+              <span><i class="legend-dot" style="background:var(--warn)"></i>断链未建页</span>
+            </div>`
+          : ''
+      }
     </div>
   `;
+
+  const detailCardHtml = `
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title" style="font-size:15px;">[[${escapeHtml(viewTopic.title)}]]</h2>
+          <div class="meta-row">
+            ${viewTopic.pin ? '<span class="badge badge-accent">📌 置顶</span>' : ''}
+            ${viewTopic.updated ? `<span class="badge">更新：${escapeHtml(viewTopic.updated)}</span>` : ''}
+            ${(viewTopic.workspaces || []).map((w) => `<span class="badge">${escapeHtml(w)}</span>`).join('')}
+            ${(viewTopic.aliases || []).map((a) => `<span class="badge">别名:${escapeHtml(a)}</span>`).join('')}
+            ${viewTopic.parseError ? '<span class="badge badge-warn">Frontmatter 异常</span>' : ''}
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm" data-action="open-topic" data-topic="${escapeHtml(viewTopic.slug)}">加载关联记忆</button>
+      </div>
+      <div class="topic-body">${renderTopicBodyHtml(viewTopic.body, outLinks)}</div>
+      ${outHtml}
+      ${inHtml}
+      ${relMemHtml}
+    </section>
+  `;
+
+  if (state.topicViewMode === 'graph') {
+    return `
+      ${viewBarHtml}
+      <div id="topic-graph-wrap" class="topic-graph-wrap">
+        <canvas id="topic-graph-canvas" class="topic-graph-canvas"></canvas>
+        <div id="topic-graph-tip" class="graph-tooltip hidden"></div>
+      </div>
+      ${detailCardHtml}
+    `;
+  }
+
+  return `
+    ${viewBarHtml}
+    <div class="topics-layout">
+      <div>${listHtml}</div>
+      ${detailCardHtml}
+    </div>
+  `;
+}
+
+function buildAndLayoutTopicGraph(topics, width, height) {
+  const key =
+    topics.map((t) => `${t.slug}:${(t.outLinks || []).map((l) => l.slug).join(',')}`).join('|') +
+    `|${width}x${height}`;
+  if (state.graphKey === key && state.graphNodes.length > 0) {
+    return;
+  }
+
+  const nodeMap = new Map();
+  const nodes = [];
+  for (const t of topics) {
+    const node = {
+      slug: t.slug,
+      title: t.title,
+      pin: Boolean(t.pin),
+      inCount: (t.inLinks || []).length,
+      outCount: (t.outLinks || []).length,
+      isBroken: false,
+      x: width / 2,
+      y: height / 2,
+      vx: 0,
+      vy: 0,
+    };
+    nodeMap.set(t.slug, node);
+    nodes.push(node);
+  }
+
+  const edges = [];
+  const edgeSet = new Set();
+  for (const t of topics) {
+    for (const l of t.outLinks || []) {
+      const targetSlug = l.slug;
+      if (!targetSlug || targetSlug === t.slug) continue;
+      if (!nodeMap.has(targetSlug)) {
+        const brokenNode = {
+          slug: targetSlug,
+          title: l.title || l.raw || targetSlug,
+          pin: false,
+          inCount: 1,
+          outCount: 0,
+          isBroken: true,
+          x: width / 2,
+          y: height / 2,
+          vx: 0,
+          vy: 0,
+        };
+        nodeMap.set(targetSlug, brokenNode);
+        nodes.push(brokenNode);
+      }
+      const ek = `${t.slug}->${targetSlug}`;
+      if (!edgeSet.has(ek)) {
+        edgeSet.add(ek);
+        edges.push({ from: t.slug, to: targetSlug, broken: !l.exists });
+      }
+    }
+  }
+
+  const n = nodes.length;
+  const cx = width / 2;
+  const cy = height / 2;
+  const radius = Math.max(48, Math.min(width, height) * 0.34);
+  for (let i = 0; i < n; i++) {
+    const angle = (Math.PI * 2 * i) / Math.max(1, n) - Math.PI / 2;
+    nodes[i].x = n === 1 ? cx : cx + Math.cos(angle) * radius;
+    nodes[i].y = n === 1 ? cy : cy + Math.sin(angle) * radius;
+  }
+
+  // 轻量确定性力导向迭代（60 步，无持续动画循环）
+  if (n > 1) {
+    const pad = 34;
+    const idealLen = Math.min(130, Math.max(70, Math.min(width, height) * 0.28));
+    for (let step = 0; step < 60; step++) {
+      for (const node of nodes) {
+        node.vx = 0;
+        node.vy = 0;
+      }
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          const a = nodes[i];
+          const b = nodes[j];
+          const dx = b.x - a.x || 0.5;
+          const dy = b.y - a.y || 0.5;
+          const distSq = Math.max(120, dx * dx + dy * dy);
+          const dist = Math.sqrt(distSq);
+          const rep = 2200 / distSq;
+          const fx = (dx / dist) * rep;
+          const fy = (dy / dist) * rep;
+          a.vx -= fx;
+          a.vy -= fy;
+          b.vx += fx;
+          b.vy += fy;
+        }
+      }
+      for (const e of edges) {
+        const a = nodeMap.get(e.from);
+        const b = nodeMap.get(e.to);
+        if (!a || !b) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.max(1, Math.sqrt(dx * dx + dy * dy));
+        const force = (dist - idealLen) * 0.05;
+        const fx = (dx / dist) * force;
+        const fy = (dy / dist) * force;
+        a.vx += fx;
+        a.vy += fy;
+        b.vx -= fx;
+        b.vy -= fy;
+      }
+      for (const node of nodes) {
+        node.vx += (cx - node.x) * 0.02;
+        node.vy += (cy - node.y) * 0.02;
+        node.x = Math.max(pad, Math.min(width - pad, node.x + Math.max(-14, Math.min(14, node.vx))));
+        node.y = Math.max(pad, Math.min(height - pad, node.y + Math.max(-14, Math.min(14, node.vy))));
+      }
+    }
+  }
+
+  state.graphKey = key;
+  state.graphNodes = nodes;
+  state.graphEdges = edges;
+}
+
+function drawTopicGraph(canvas) {
+  if (!canvas) return;
+  const wrap = canvas.parentElement;
+  const width = Math.max(280, wrap?.clientWidth || 680);
+  const height = Math.max(260, wrap?.clientHeight || 340);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+  }
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  const cs = getComputedStyle(document.documentElement);
+  const colBg = cs.getPropertyValue('--bg-2').trim() || '#1a1f29';
+  const colFg = cs.getPropertyValue('--fg-1').trim() || '#eef2f8';
+  const colMuted = cs.getPropertyValue('--fg-3').trim() || '#7f8ca1';
+  const colBorder = cs.getPropertyValue('--bd-1').trim() || '#2d3646';
+  const colAccent = cs.getPropertyValue('--accent').trim() || '#60a5fa';
+  const colWarn = cs.getPropertyValue('--warn').trim() || '#fbbf24';
+
+  ctx.fillStyle = colBg;
+  ctx.fillRect(0, 0, width, height);
+
+  const nodeMap = new Map(state.graphNodes.map((n) => [n.slug, n]));
+  const focusSlug = state.graphHoverSlug || state.selectedTopicSlug;
+  const neighborSlugs = new Set();
+  if (focusSlug) {
+    neighborSlugs.add(focusSlug);
+    for (const e of state.graphEdges) {
+      if (e.from === focusSlug) neighborSlugs.add(e.to);
+      if (e.to === focusSlug) neighborSlugs.add(e.from);
+    }
+  }
+
+  // 绘制双链连线
+  for (const e of state.graphEdges) {
+    const a = nodeMap.get(e.from);
+    const b = nodeMap.get(e.to);
+    if (!a || !b) continue;
+    const activeEdge = focusSlug && (e.from === focusSlug || e.to === focusSlug);
+    ctx.save();
+    ctx.beginPath();
+    if (e.broken) ctx.setLineDash([4, 4]);
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.strokeStyle = activeEdge ? (e.broken ? colWarn : colAccent) : colBorder;
+    ctx.globalAlpha = focusSlug ? (activeEdge ? 0.9 : 0.22) : 0.55;
+    ctx.lineWidth = activeEdge ? 2 : 1.2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 绘制星图节点与标题
+  ctx.font = '11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
+  ctx.textAlign = 'center';
+  for (const node of state.graphNodes) {
+    const isSelected = node.slug === state.selectedTopicSlug;
+    const isHover = node.slug === state.graphHoverSlug;
+    const isNear = !focusSlug || neighborSlugs.has(node.slug);
+    const isOrphan = !node.isBroken && node.inCount === 0 && node.outCount === 0 && !node.pin;
+    const r = node.isBroken ? 6 : node.pin ? 10 : Math.min(11, 7 + (node.inCount + node.outCount) * 0.6);
+
+    ctx.save();
+    ctx.globalAlpha = isNear ? 1 : 0.35;
+
+    if (isSelected || isHover || node.pin) {
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, r + 4, 0, Math.PI * 2);
+      ctx.fillStyle = node.isBroken ? colWarn : colAccent;
+      ctx.globalAlpha = isSelected || isHover ? 0.28 : 0.14;
+      ctx.fill();
+      ctx.globalAlpha = isNear ? 1 : 0.35;
+    }
+
+    ctx.beginPath();
+    ctx.arc(node.x, node.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = node.isBroken ? colBg : isOrphan ? colMuted : colAccent;
+    ctx.fill();
+    ctx.lineWidth = isSelected ? 2.2 : 1.5;
+    ctx.strokeStyle = node.isBroken ? colWarn : isSelected ? colFg : colBg;
+    if (node.isBroken) ctx.setLineDash([3, 2]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const label = node.title.length > 14 ? `${node.title.slice(0, 13)}…` : node.title;
+    ctx.fillStyle = isSelected || isHover ? colFg : colMuted;
+    ctx.fillText(label, node.x, node.y + r + 13);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function initTopicGraph(topics) {
+  const wrap = document.getElementById('topic-graph-wrap');
+  const canvas = document.getElementById('topic-graph-canvas');
+  const tipEl = document.getElementById('topic-graph-tip');
+  if (!wrap || !canvas || !topics?.length) return;
+
+  const width = Math.max(280, wrap.clientWidth || 680);
+  const height = Math.max(260, wrap.clientHeight || 340);
+  buildAndLayoutTopicGraph(topics, width, height);
+  drawTopicGraph(canvas);
+
+  const findHit = (x, y) => {
+    for (let i = state.graphNodes.length - 1; i >= 0; i--) {
+      const node = state.graphNodes[i];
+      const dx = x - node.x;
+      const dy = y - node.y;
+      if (dx * dx + dy * dy <= 16 * 16) return node;
+    }
+    return null;
+  };
+
+  let draggingNode = null;
+  let downX = 0;
+  let downY = 0;
+  let moved = false;
+
+  const toLocal = (evt) => {
+    const rect = canvas.getBoundingClientRect();
+    return { x: evt.clientX - rect.left, y: evt.clientY - rect.top };
+  };
+
+  canvas.onpointerdown = (evt) => {
+    const pt = toLocal(evt);
+    const hit = findHit(pt.x, pt.y);
+    if (!hit) return;
+    draggingNode = hit;
+    downX = pt.x;
+    downY = pt.y;
+    moved = false;
+    canvas.className = 'topic-graph-canvas dragging';
+    canvas.setPointerCapture?.(evt.pointerId);
+  };
+
+  canvas.onpointermove = (evt) => {
+    const pt = toLocal(evt);
+    if (draggingNode) {
+      if (Math.hypot(pt.x - downX, pt.y - downY) >= 4) moved = true;
+      const curW = Math.max(280, wrap.clientWidth || 680);
+      const curH = Math.max(260, wrap.clientHeight || 340);
+      draggingNode.x = Math.max(24, Math.min(curW - 24, pt.x));
+      draggingNode.y = Math.max(24, Math.min(curH - 24, pt.y));
+      drawTopicGraph(canvas);
+      return;
+    }
+
+    const hit = findHit(pt.x, pt.y);
+    const nextSlug = hit ? hit.slug : '';
+    if (nextSlug !== state.graphHoverSlug) {
+      state.graphHoverSlug = nextSlug;
+      drawTopicGraph(canvas);
+    }
+    if (tipEl) {
+      if (hit) {
+        tipEl.className = 'graph-tooltip';
+        tipEl.textContent = hit.isBroken
+          ? `[[${hit.title}]]（断链 · 尚未建页）`
+          : `[[${hit.title}]] · 入链 ${hit.inCount} / 出链 ${hit.outCount}`;
+        const curW = wrap.clientWidth || 680;
+        tipEl.style.left = `${Math.min(curW - 180, Math.max(8, pt.x + 12))}px`;
+        tipEl.style.top = `${Math.max(8, pt.y - 26)}px`;
+        canvas.style.cursor = 'pointer';
+      } else {
+        tipEl.className = 'graph-tooltip hidden';
+        canvas.style.cursor = 'grab';
+      }
+    }
+  };
+
+  const endDrag = async (evt) => {
+    if (!draggingNode) return;
+    const node = draggingNode;
+    draggingNode = null;
+    canvas.className = 'topic-graph-canvas';
+    canvas.releasePointerCapture?.(evt.pointerId);
+    if (!moved) {
+      if (node.isBroken) {
+        showToast(`主题页「${node.title}」尚未创建`);
+      } else {
+        await openTopic(node.slug);
+      }
+    }
+  };
+
+  canvas.onpointerup = endDrag;
+  canvas.onpointercancel = endDrag;
+  canvas.onpointerleave = () => {
+    if (!draggingNode && state.graphHoverSlug) {
+      state.graphHoverSlug = '';
+      if (tipEl) tipEl.className = 'graph-tooltip hidden';
+      drawTopicGraph(canvas);
+    }
+  };
 }
 
 function renderSessionsTab(snap) {
@@ -928,6 +1582,9 @@ function renderContent() {
     contentEl.innerHTML = renderProjectsTab(state.snapshot);
   } else if (state.activeTab === 'topics') {
     contentEl.innerHTML = renderTopicsTab(state.snapshot);
+    if (state.topicViewMode === 'graph' && state.snapshot?.topics?.length) {
+      initTopicGraph(state.snapshot.topics);
+    }
   } else if (state.activeTab === 'sessions') {
     contentEl.innerHTML = renderSessionsTab(state.snapshot);
   } else if (state.activeTab === 'audit') {

@@ -3,7 +3,7 @@
   <h1>哈基秘书 · AGY Memory</h1>
   <p>一个零依赖、KV-Cache 友好的 <strong>Google Antigravity</strong> 跨工作区轻量长期记忆插件</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.5.0-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.6.0-blue?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/deps-zero%20runtime-purple?style=flat-square" alt="zero-deps" />
@@ -27,11 +27,11 @@
 4. **`Stop` 毫秒级会话索引**：每轮结束同步更新元数据索引，零上下文占用。
 5. **极简本地 Stdio MCP 工具 + 原生 MCP App 可视化面板**：
    - `memory_remember`：写入 `memory` / `project` / `preference`（支持 `supersedes`）；
-   - `memory_recall`：按关键词（支持中文无空格 2-gram 重叠）、工作区或 `conversationId` 检索记忆，支持跨区主题页检索与 **1 跳 `[[双链]]` 自动展开**，并可拉取历史会话原话证据；
+   - `memory_recall`：按关键词（支持中文无空格 2-gram 重叠与轻量 **IDF 权重排序**）、工作区或 `conversationId` 检索记忆，支持跨区主题页检索与 **1 跳 `[[双链]]` 自动展开**，并可拉取历史会话原话证据；
    - `memory_forget`：标记「别再提」或恢复遗忘（多命中时返回候选列表防止误删）；
-   - `memory_topic`：管理跨区主题页（`read` / `write` / `list`，`replace` 前自动留单份 `.bak`）；
+   - `memory_topic`：管理跨区主题页（`read` / `write` / `list`，`replace` 前自动留单份 `.bak`，引导附来源标注、原话摘录与认知演变史）；
    - `memory_audit`：零 LLM 确定性「清醒梦」体检（严格只读），检查预算截断风险、陈旧项目、高相似重复候选、`supersedes` 链及主题断链/孤儿页/别名冲突；
-   - `memory_dashboard`：内置原生 **MCP App** 可视化记忆面板（支持右侧辅助窗 `aux_pane` 与左侧栏全屏 `global` 入口，零常驻后台进程/零端口占用，跟随宿主明暗主题切换；支撑面板交互的 `memory_ui_*` 工具均声明 `visibility: ["app"]`，对模型上下文零占用）。
+   - `memory_dashboard`：内置原生 **MCP App** 可视化记忆面板（支持 `aux_pane` 与 `global` 入口，内置 **2D Canvas `[[双链]]` 星图**、**录屏隐私遮罩**、**Markdown 预览导入**与一键清醒梦体检；`memory_ui_*` 工具均声明 `visibility: ["app"]`，对模型上下文零占用）。
 6. **首次会话主动引导（仅一次）**：全新安装后的第一个会话中，会自动向助手注入一次简短引导，主动告知你 `~/.agy-memory/` 独立账本位置以及跨设备同步/备份建议（若你有更顺手的方案，直接对话即可按你的习惯定制）。
 
 ## 环境要求

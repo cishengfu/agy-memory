@@ -76,7 +76,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -563,4 +564,163 @@ select {
 
 .hidden {
   display: none !important;
+}
+
+/* 录屏隐私遮罩：默认模糊敏感正文与标识，悬停单项临时清晰查看 */
+.privacy-mode .card-title,
+.privacy-mode .card-detail,
+.privacy-mode .topic-body,
+.privacy-mode .brand-meta,
+.privacy-mode .card-foot .mono {
+  filter: blur(5px);
+  transition: filter 0.15s ease;
+  user-select: none;
+}
+
+.privacy-mode .card:hover .card-title,
+.privacy-mode .card:hover .card-detail,
+.privacy-mode .card:hover .topic-body,
+.privacy-mode .card:hover .card-foot .mono,
+.privacy-mode .brand-sub-row:hover .brand-meta,
+.privacy-mode .topic-body:hover,
+.privacy-mode .card-title:hover,
+.privacy-mode .card-detail:hover {
+  filter: none;
+  user-select: text;
+}
+
+/* 跨区主题 2D Canvas 双链星图 */
+.topic-view-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.topic-graph-wrap {
+  position: relative;
+  width: 100%;
+  height: 340px;
+  background: var(--bg-2);
+  border: 1px solid var(--bd-2);
+  border-radius: 10px;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+
+.topic-graph-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.topic-graph-canvas.dragging {
+  cursor: grabbing;
+}
+
+.graph-tooltip {
+  position: absolute;
+  pointer-events: none;
+  background: var(--fg-1);
+  color: var(--bg-1);
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+  z-index: 10;
+}
+
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+
+.legend-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+/* Markdown 导入抽屉 */
+.import-drawer {
+  background: var(--bg-2);
+  border: 1px solid var(--bd-1);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+
+.import-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.textarea {
+  width: 100%;
+  min-height: 108px;
+  resize: vertical;
+  background: var(--bg-1);
+  border: 1px solid var(--bd-1);
+  border-radius: 7px;
+  padding: 8px 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.textarea:focus {
+  border-color: var(--accent);
+}
+
+.import-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.import-preview-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--bd-2);
+}
+
+.import-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+
+.import-preview-item {
+  background: var(--bg-1);
+  border: 1px solid var(--bd-2);
+  border-radius: 7px;
+  padding: 7px 9px;
+  font-size: 12px;
+}
+
+.import-preview-item.blocked {
+  border-color: rgba(185, 28, 28, 0.45);
+  background: var(--danger-bg);
 }

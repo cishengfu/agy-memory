@@ -481,6 +481,8 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
         'memory_ui_forget',
         'memory_ui_audit',
         'memory_ui_topic_detail',
+        'memory_ui_import_preview',
+        'memory_ui_import_commit',
       ]
     );
 
@@ -1408,6 +1410,8 @@ test('mcp-server MCP App 协议端到端: resources 与 memory_dashboard / memor
       'memory_ui_forget',
       'memory_ui_audit',
       'memory_ui_topic_detail',
+      'memory_ui_import_preview',
+      'memory_ui_import_commit',
     ]) {
       const toolDef = toolsRes.result.tools.find((t) => t.name === uiToolName);
       assert.deepEqual(toolDef?._meta?.ui?.visibility, ['app']);
@@ -2978,4 +2982,123 @@ test('R2 MCP returns reviewed business messages and suppresses uncoded runtime e
   fs.writeFileSync(preload, nativeFault);
   const systemError = run(call(3, 'memory_recall', {}), ['--import', pathToFileURL(preload).href]);
   assert.equal(systemError, '执行失败，请检查账本及输入参数');
+});
+
+test('recall V2.3: 轻量 IDF 权重抑制高频泛词抢分，稀有专词优先排在最前', () => {
+  const dir = makeTempDir();
+  ensureStore(dir);
+
+  // 多条均反复出现高频泛词「插件」，仅第 1 条（最旧）出现稀有专词「热装哨兵」
+  addMemory(dir, {
+    workspace: 'alpha',
+    category: 'lesson',
+    summary: '使用热装哨兵检查插件规则密度',
+    detail: '热装哨兵可防止规则膨胀',
+    tags: ['热装哨兵'],
+  });
+  for (let i = 1; i <= 5; i++) {
+    addMemory(dir, {
+      workspace: 'beta',
+      category: 'note',
+      summary: `插件日常插件记录 ${i}：插件配置插件目录插件文件`,
+      detail: '插件 插件 插件',
+      tags: ['插件'],
+    });
+  }
+
+  const out = recallMemories(dir, { query: '插件 热装哨兵', includeSessions: false, limit: 10 });
+  const lines = out.split('\n').filter((l) => l.startsWith('- ['));
+  assert.ok(lines.length >= 2);
+  assert.match(lines[0], /热装哨兵/);
+});
+
+test('import V2.3: Markdown 主题/列表预览、凭据脱敏拦截、超限拦截与 MCP 落盘闭环', async () => {
+  const { parseImportMarkdown, commitImportData } = await import('../lib/import.mjs');
+  const dir = makeTempDir();
+  ensureStore(dir);
+
+  // 1. 超过 256KB 拦截
+  assert.throws(() => parseImportMarkdown('a'.repeat(256 * 1024 + 10)), /256KB 上限/);
+
+  // 2. 主题页预览与覆盖检测
+  const topicMd = [
+    '---',
+    'title: 跨区构建经验',
+    'aliases: [BuildGuide]',
+    'workspaces: [proj-a]',
+    'pin: true',
+    '---',
+    '',
+    '请配合 [[热装规范]] 使用（来源:[proj-a]）。',
+  ].join('\n');
+  const pTopic1 = parseImportMarkdown(topicMd, { dataDir: dir });
+  assert.equal(pTopic1.resolvedMode, 'topic');
+  assert.equal(pTopic1.validCount, 1);
+  assert.equal(pTopic1.topic.willOverwrite, false);
+  assert.equal(pTopic1.topic.outLinks[0].raw, '热装规范');
+
+  const cTopic = commitImportData(dir, { mode: 'topic', topic: pTopic1.topic });
+  assert.equal(cTopic.importedCount, 1);
+  const pTopic2 = parseImportMarkdown(topicMd, { dataDir: dir });
+  assert.equal(pTopic2.topic.willOverwrite, true);
+
+  // 3. 批量记忆预览：混合标签、工作区与含伪凭据拦截，不泄露原文
+  const fakeSecret = 'sk-' + 'secret1234567890abcdef1234';
+  const memMd = [
+    '- [decision] [proj-x] 所有接口先预览再落盘 #规范 #安全',
+    `- [lesson] [proj-x] 意外泄露了 ${fakeSecret} 不应导入`,
+    '- [workflow] [proj-y] 使用 npm run build:ui 打包面板 — 确认无外链',
+  ].join('\n');
+
+  const call = (id, name, args) =>
+    JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }) + '\n';
+
+  const previewProc = spawnSync(
+    process.execPath,
+    [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')],
+    {
+      env: { ...process.env, AGY_MEMORY_HOME: dir },
+      input: call(1, 'memory_ui_import_preview', { markdown: memMd, mode: 'memories' }),
+      encoding: 'utf8',
+      timeout: 5000,
+    }
+  );
+  assert.equal(previewProc.status, 0);
+  const previewRes = JSON.parse(previewProc.stdout).result.structuredContent;
+  assert.equal(previewRes.resolvedMode, 'memories');
+  assert.equal(previewRes.totalCount, 3);
+  assert.equal(previewRes.validCount, 2);
+  assert.equal(previewRes.secretBlockedCount, 1);
+  assert.equal(previewProc.stdout.includes(fakeSecret), false);
+
+  const commitProc = spawnSync(
+    process.execPath,
+    [path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs')],
+    {
+      env: { ...process.env, AGY_MEMORY_HOME: dir },
+      input: call(2, 'memory_ui_import_commit', { mode: 'memories', items: previewRes.items }),
+      encoding: 'utf8',
+      timeout: 5000,
+    }
+  );
+  assert.equal(commitProc.status, 0);
+  const commitRes = JSON.parse(commitProc.stdout).result.structuredContent;
+  assert.equal(commitRes.ok, true);
+  assert.equal(commitRes.importedCount, 2);
+  assert.equal(commitRes.skippedSecrets, 1);
+
+  const active = getActiveMemories(dir);
+  assert.equal(active.length, 2);
+  assert.equal(active.some((m) => m.summary.includes('所有接口先预览再落盘') && m.category === 'decision'), true);
+});
+
+test('ui V2.3: 打包后的 dashboard.html 包含隐私遮罩、双链星图与 Markdown 导入且无外链', () => {
+  const htmlPath = path.join(REPO_ROOT, 'ui', 'dashboard.html');
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  assert.ok(Buffer.byteLength(html, 'utf8') < 1024 * 1024);
+  assert.doesNotMatch(html, /<(?:script|link)[^>]+https?:\/\//i);
+  assert.match(html, /privacy-mode/);
+  assert.match(html, /topic-graph-canvas/);
+  assert.match(html, /memory_ui_import_preview/);
+  assert.match(html, /memory_ui_import_commit/);
 });
