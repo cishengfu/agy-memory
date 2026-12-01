@@ -570,6 +570,8 @@ textarea {
 .privacy-mode .card-title,
 .privacy-mode .card-detail,
 .privacy-mode .topic-body,
+.privacy-mode #import-textarea:not(:hover),
+.privacy-mode .import-preview-item:not(:hover),
 .privacy-mode .brand-meta,
 .privacy-mode .card-foot .mono {
   filter: blur(5px);

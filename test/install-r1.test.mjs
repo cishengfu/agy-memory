@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { installPlugin } from '../scripts/install.mjs';
+
+const repo = fileURLToPath(new URL('../', import.meta.url));
+const cli = path.join(repo, 'scripts', 'install.mjs');
+function sandbox(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'memory-install-r1-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('尚未创建的安装路径与账本若经根目录联接重合，在写入前拒绝', (t) => {
+  const root = sandbox(t);
+  const actual = path.join(root, 'actual');
+  const alias = path.join(root, 'alias');
+  fs.mkdirSync(actual);
+  try {
+    fs.symlinkSync(actual, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) return t.skip('环境不支持目录链接');
+    throw error;
+  }
+  const targetDir = path.join(alias, 'plugin');
+  assert.throws(() => installPlugin({ targetDir, dataDir: path.join(actual, 'plugin', 'ledger') }), /各自独立/);
+  assert.deepEqual(fs.readdirSync(actual), []);
+  installPlugin({ targetDir, dataDir: path.join(actual, 'ledger') });
+  assert.equal(fs.existsSync(path.join(actual, 'plugin', 'plugin.json')), true);
+});
+
+test('CLI 缺少路径值时不写入模拟用户目录', (t) => {
+  const root = sandbox(t);
+  const env = { ...process.env, USERPROFILE: root, HOME: root };
+  for (const args of [['--target'], ['--data-dir', ''], ['--target', '--data-dir', 'ledger']]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8', env });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /需要目录路径/);
+  }
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test('Windows 批处理原样传递含空格、感叹号和百分号的安装目标', { skip: process.platform !== 'win32' }, (t) => {
+  const root = sandbox(t);
+  const appData = path.join(root, 'appdata');
+  const bin = path.join(appData, 'Antigravity', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'agy-node.cmd'), '@echo off\r\n"%TEST_NODE%" %*\r\nexit /b %errorlevel%\r\n');
+  const expected = 'chosen ! A%INSTALL_R1_SAMPLE%';
+  const env = { ...process.env, APPDATA: appData, HOME: root, USERPROFILE: root,
+    TEST_NODE: process.execPath, INSTALL_R1_SAMPLE: 'changed', ELECTRON_RUN_AS_NODE: '' };
+  // 通过变量传入实际字符，避免测试调用方在启动批处理前展开路径。
+  env.INSTALL_R1_TARGET = expected;
+  const command = '""' + path.join(repo, 'install.bat') + '" --no-pause --target "%INSTALL_R1_TARGET%" --data-dir "ledger""';
+  const result = spawnSync(process.env.ComSpec, ['/d', '/v:off', '/s', '/c', command], {
+    cwd: root, env, windowsVerbatimArguments: true, encoding: 'utf8', timeout: 15000,
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(fs.existsSync(path.join(root, expected, 'plugin.json')), true);
+  assert.equal(fs.existsSync(path.join(root, 'ledger', 'state.json')), true);
+});

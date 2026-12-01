@@ -55,6 +55,7 @@ const state = {
   importWorkspace: 'global',
   importCategory: 'lesson',
   importPreview: null,
+  importDraftVersion: 0,
   importLoading: false,
   importCommitting: false,
   snapshot: null,
@@ -381,8 +382,9 @@ function mountShell() {
 
   document.getElementById('btn-import-toggle')?.addEventListener('click', () => {
     state.importOpen = !state.importOpen;
-    if (state.importOpen && state.workspace) {
+    if (state.importOpen && state.workspace && state.importWorkspace !== state.workspace) {
       state.importWorkspace = state.workspace;
+      invalidateImportPreview();
     }
     renderImportDrawer();
   });
@@ -543,6 +545,15 @@ function syncPrivacyUi() {
   }
 }
 
+function invalidateImportPreview() {
+  state.importDraftVersion += 1;
+  state.importPreview = null;
+  const drawer = document.getElementById('import-drawer');
+  drawer?.querySelector('.import-preview-box')?.remove();
+  const commit = drawer?.querySelector('[data-action="import-commit"]');
+  if (commit) commit.disabled = true;
+}
+
 function renderImportDrawer() {
   const el = document.getElementById('import-drawer');
   const toggleBtn = document.getElementById('btn-import-toggle');
@@ -648,19 +659,19 @@ function renderImportDrawer() {
 
   document.getElementById('import-textarea')?.addEventListener('input', (e) => {
     state.importText = e.target.value;
-    state.importPreview = null;
+    invalidateImportPreview();
   });
   document.getElementById('import-mode-select')?.addEventListener('change', (e) => {
     state.importMode = e.target.value;
-    state.importPreview = null;
+    invalidateImportPreview();
   });
   document.getElementById('import-ws-select')?.addEventListener('change', (e) => {
     state.importWorkspace = e.target.value;
-    state.importPreview = null;
+    invalidateImportPreview();
   });
   document.getElementById('import-cat-select')?.addEventListener('change', (e) => {
     state.importCategory = e.target.value;
-    state.importPreview = null;
+    invalidateImportPreview();
   });
   document.getElementById('import-file-input')?.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
@@ -669,10 +680,13 @@ function renderImportDrawer() {
       showToast('所选文件超过 256KB 上限，请拆分后导入');
       return;
     }
+    invalidateImportPreview();
+    const version = state.importDraftVersion;
     const reader = new FileReader();
     reader.onload = () => {
+      if (version !== state.importDraftVersion) return;
       state.importText = String(reader.result || '');
-      state.importPreview = null;
+      invalidateImportPreview();
       renderImportDrawer();
       showToast(`已读取文件：${file.name}`);
     };
@@ -687,6 +701,7 @@ async function runImportPreview() {
     showToast('请先粘贴 Markdown 内容或选择本地 .md 文件');
     return;
   }
+  const version = state.importDraftVersion;
   state.importLoading = true;
   renderImportDrawer();
   try {
@@ -696,12 +711,13 @@ async function runImportPreview() {
       defaultWorkspace: state.importWorkspace,
       defaultCategory: state.importCategory,
     });
+    if (version !== state.importDraftVersion) return;
     state.importPreview = preview;
     if (preview?.validCount === 0) {
       showToast('未发现可导入的有效内容（请检查凭据告警或正文）');
     }
   } catch (err) {
-    showToast(err?.message || '解析预览失败');
+    if (version === state.importDraftVersion) showToast(err?.message || '解析预览失败');
   } finally {
     state.importLoading = false;
     renderImportDrawer();
@@ -711,6 +727,7 @@ async function runImportPreview() {
 async function runImportCommit() {
   const p = state.importPreview;
   if (!p || p.validCount <= 0 || state.importCommitting) return;
+  const version = state.importDraftVersion;
   state.importCommitting = true;
   renderImportDrawer();
   try {
@@ -724,12 +741,14 @@ async function runImportCommit() {
         ? `已导入跨区主题页 [[${res.results?.[0]?.title || p.topic?.name}]]`
         : `已成功导入 ${res?.importedCount || 0} 条记忆${res?.skippedSecrets ? `（跳过 ${res.skippedSecrets} 条含凭据条目）` : ''}`;
     showToast(msg);
-    state.importOpen = false;
-    state.importText = '';
-    state.importPreview = null;
-    if (res?.mode === 'topic' && res.results?.[0]?.slug) {
-      state.activeTab = 'topics';
-      state.selectedTopicSlug = res.results[0].slug;
+    if (version === state.importDraftVersion) {
+      state.importOpen = false;
+      state.importText = '';
+      invalidateImportPreview();
+      if (res?.mode === 'topic' && res.results?.[0]?.slug) {
+        state.activeTab = 'topics';
+        state.selectedTopicSlug = res.results[0].slug;
+      }
     }
     await loadSnapshot();
   } catch (err) {

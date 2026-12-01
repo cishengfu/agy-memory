@@ -18,11 +18,11 @@ function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--target' && argv[i + 1]) {
-      targetDir = checkedPath(argv[++i]);
-    } else if (arg === '--data-dir' && argv[i + 1]) {
-      dataDir = checkedPath(argv[++i]);
-    }
+    if (arg !== '--target' && arg !== '--data-dir') continue;
+    const value = argv[++i];
+    if (!value?.trim() || value.startsWith('--')) throw new Error(arg + ' 需要目录路径');
+    if (arg === '--target') targetDir = checkedPath(value);
+    else dataDir = checkedPath(value);
   }
   return { targetDir, dataDir };
 }
@@ -30,6 +30,14 @@ function parseArgs(argv) {
 function overlaps(a, b) {
   const rel = path.relative(a, b);
   return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep));
+}
+
+// 安装前目录可能尚不存在；先解析已有祖先，以便识别 Junction 下的同一位置。
+function physicalPath(dir) {
+  if (fs.existsSync(dir)) return fs.realpathSync.native(dir);
+  const parent = path.dirname(dir);
+  if (parent === dir) throw new Error('安装路径所在的根目录不可访问');
+  return path.join(physicalPath(parent), path.basename(dir));
 }
 
 function collectInstallFiles() {
@@ -105,7 +113,8 @@ export function resolveNodeRuntime(env = process.env, execPath = process.execPat
 export function installPlugin(opts = {}) {
   const targetDir = checkedPath(opts.targetDir || path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-memory'));
   const dataDir = checkedPath(opts.dataDir || path.join(os.homedir(), '.agy-memory'));
-  for (const [a, b] of [[targetDir, dataDir], [REPO_ROOT, targetDir], [REPO_ROOT, dataDir]]) {
+  const [source, target, data] = [REPO_ROOT, targetDir, dataDir].map(physicalPath);
+  for (const [a, b] of [[target, data], [source, target], [source, data]]) {
     if (overlaps(a, b) || overlaps(b, a)) throw new Error('插件源、安装目标及记忆账本目录必须各自独立');
   }
   if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
