@@ -44,7 +44,7 @@ import {
   parseWindowsSystemProxy,
   syncBackupToRclone,
 } from '../lib/cloud.mjs';
-import { installPlugin } from '../scripts/install.mjs';
+import { installPlugin, resolveNodeRuntime } from '../scripts/install.mjs';
 import { getSyncStatus, initSyncRepo, syncRepo } from '../scripts/sync.mjs';
 import { backupLedger, buildScheduleHint, listBackups, restoreLedger } from '../scripts/backup.mjs';
 import { runAutoBackup } from '../scripts/auto-backup.mjs';
@@ -3101,4 +3101,22 @@ test('ui V2.3: 打包后的 dashboard.html 包含隐私遮罩、双链星图与 
   assert.match(html, /topic-graph-canvas/);
   assert.match(html, /memory_ui_import_preview/);
   assert.match(html, /memory_ui_import_commit/);
+});
+
+test('install: resolveNodeRuntime 在 agy-node 模式下附加 ELECTRON_RUN_AS_NODE=1 并避开裸桌面程序', () => {
+  const normal = resolveNodeRuntime({ ELECTRON_RUN_AS_NODE: '' }, '/usr/bin/node');
+  assert.deepEqual(normal, {
+    mcpCommand: '/usr/bin/node',
+    mcpEnvExtra: {},
+    hookExecPath: '/usr/bin/node',
+  });
+
+  const fakeAgy = 'C:\\Fake\\Antigravity.exe';
+  const agyMode = resolveNodeRuntime(
+    { ELECTRON_RUN_AS_NODE: '1', APPDATA: path.join(testProfile, 'missing-appdata') },
+    fakeAgy
+  );
+  assert.equal(agyMode.mcpCommand, fakeAgy);
+  assert.deepEqual(agyMode.mcpEnvExtra, { ELECTRON_RUN_AS_NODE: '1' });
+  assert.equal(agyMode.hookExecPath, 'agy-node');
 });

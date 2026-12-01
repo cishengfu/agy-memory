@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "pluginRoot": ".",
+  "categories": ["writing-knowledge", "context-cache"],
+  "tags": ["antigravity", "memory", "knowledge-graph", "wiki-links", "kv-cache", "mcp-app"],
+  "platforms": ["win32", "darwin", "linux"],
+  "releaseAsset": "agy-memory.tar.gz"
+}

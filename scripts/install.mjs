@@ -71,6 +71,34 @@ export function formatHookCommand(execPath, relativeScript) {
 }
 
 /**
+ * 解析当前 Node 运行时（兼容普通 node 与 Antigravity 内置 agy-node）。
+ * 当 ELECTRON_RUN_AS_NODE=1 时，process.execPath 为 Antigravity.exe：
+ * - MCP 配置需附带 ELECTRON_RUN_AS_NODE=1；
+ * - Hook 命令改用 agy-node.cmd（或 agy-node），避免拉起桌面窗口。
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [execPath]
+ */
+export function resolveNodeRuntime(env = process.env, execPath = process.execPath) {
+  if (env?.ELECTRON_RUN_AS_NODE !== '1') {
+    return { mcpCommand: execPath, mcpEnvExtra: {}, hookExecPath: execPath };
+  }
+  let hookExecPath = 'agy-node';
+  if (process.platform === 'win32') {
+    const appData = env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+    const candidate = path.join(appData, 'Antigravity', 'bin', 'agy-node.cmd');
+    const stat = fs.lstatSync(candidate, { throwIfNoEntry: false });
+    if (stat && !stat.isSymbolicLink() && stat.isFile()) {
+      hookExecPath = candidate;
+    }
+  }
+  return {
+    mcpCommand: execPath,
+    mcpEnvExtra: { ELECTRON_RUN_AS_NODE: '1' },
+    hookExecPath,
+  };
+}
+
+/**
  * 将 agy-memory 安装到指定插件目录并初始化记忆账本目录。
  * @param {{ targetDir?: string, dataDir?: string }} [opts]
  */
@@ -108,14 +136,16 @@ export function installPlugin(opts = {}) {
   }
 
   // 2. 生成已解析本机绝对路径的 mcp_config.json
+  const runtime = resolveNodeRuntime();
   const mcpServerPath = path.join(targetDir, 'scripts', 'mcp-server.mjs');
   const mcpConfig = {
     mcpServers: {
       'agy-memory': {
-        command: process.execPath,
+        command: runtime.mcpCommand,
         args: [mcpServerPath],
         env: {
           AGY_MEMORY_HOME: dataDir,
+          ...runtime.mcpEnvExtra,
         },
         tools: {
           memory_remember: { eager: true },
@@ -136,21 +166,21 @@ export function installPlugin(opts = {}) {
       SessionStart: [
         {
           type: 'command',
-          command: formatHookCommand(process.execPath, 'scripts/hook-session-start.mjs'),
+          command: formatHookCommand(runtime.hookExecPath, 'scripts/hook-session-start.mjs'),
           timeout: 10,
         },
       ],
       PreInvocation: [
         {
           type: 'command',
-          command: formatHookCommand(process.execPath, 'scripts/hook-pre-invocation.mjs'),
+          command: formatHookCommand(runtime.hookExecPath, 'scripts/hook-pre-invocation.mjs'),
           timeout: 10,
         },
       ],
       Stop: [
         {
           type: 'command',
-          command: formatHookCommand(process.execPath, 'scripts/hook-stop.mjs'),
+          command: formatHookCommand(runtime.hookExecPath, 'scripts/hook-stop.mjs'),
           timeout: 10,
         },
       ],
