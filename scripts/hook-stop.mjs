@@ -1,4 +1,5 @@
-import { isConversationId, transcriptFile } from '../lib/transcript.mjs';
+import path from 'node:path';
+import { brainDirectory, isConversationId, transcriptFile } from '../lib/transcript.mjs';
 import { ensureStore, getDataDir, upsertSession } from '../lib/store.mjs';
 import { syncTranscriptToL3 } from '../lib/l3.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
@@ -16,8 +17,11 @@ async function main() {
         workspacePaths: payload.workspacePaths,
         cwd: payload.cwd,
       });
+      const rawTranscriptPath =
+        (typeof payload.transcriptPath === 'string' && payload.transcriptPath.trim()) ||
+        path.join(brainDirectory(), payload.conversationId, '.system_generated', 'logs', 'transcript.jsonl');
       const safeTranscriptPath = transcriptFile(
-        payload.transcriptPath,
+        rawTranscriptPath,
         undefined,
         payload.conversationId
       );

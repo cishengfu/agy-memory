@@ -1012,3 +1012,68 @@ test('审计回归: step_index 为 null 或空串时回退行号不丢步，且 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('hook-stop: stdin 省略 transcriptPath 时自动按 conversationId 兜底补全并触发 L3 归档', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hook-stop-l3-'));
+  const dataDir = path.join(dir, 'memory');
+  const brainDir = path.join(dir, 'brain');
+  const convId = 'conv-hook-fallback-01';
+  const logsDir = path.join(brainDir, convId, '.system_generated', 'logs');
+  try {
+    ensureStore(dataDir);
+    fs.mkdirSync(logsDir, { recursive: true });
+    const tPath = path.join(logsDir, 'transcript.jsonl');
+    fs.writeFileSync(
+      tPath,
+      [
+        JSON.stringify({
+          type: 'USER_INPUT',
+          step_index: 1,
+          created_at: '2026-12-04T02:00:00+08:00',
+          content: '测试 Stop Hook 自动兜底路径归档用户原话',
+        }),
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          step_index: 2,
+          created_at: '2026-12-04T02:00:05+08:00',
+          tool_calls: [{ name: 'read_file', arguments: { Path: 'README.md' } }],
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const runRes = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'hook-stop.mjs')], {
+      input: JSON.stringify({
+        conversationId: convId,
+        workspacePaths: [dir],
+        lastUserInput: '测试 Stop Hook 自动兜底路径归档用户原话',
+      }),
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        AGY_MEMORY_HOME: dataDir,
+        AGY_MEMORY_BRAIN_DIR: brainDir,
+      },
+    });
+    assert.equal(runRes.status, 0, runRes.stderr);
+
+    const sessionsLines = fs
+      .readFileSync(path.join(dataDir, 'sessions.jsonl'), 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    const rec = sessionsLines.find((s) => s.conversationId === convId);
+    assert.ok(rec);
+    assert.equal(rec.transcriptPath.endsWith(`${convId}/.system_generated/logs/transcript.jsonl`), true);
+
+    const journalRes = queryL3Entries(dataDir, { book: 'journal', conversationId: convId });
+    assert.equal(journalRes.totalMatched, 1);
+    assert.match(journalRes.items[0].fullText, /测试 Stop Hook 自动兜底路径归档用户原话/);
+
+    const worksRes = queryL3Entries(dataDir, { book: 'works', conversationId: convId });
+    assert.equal(worksRes.totalMatched, 1);
+    assert.match(worksRes.items[0].fullText, /read_file/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
