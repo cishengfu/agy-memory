@@ -92,7 +92,7 @@ const state = {
   fallbackTimer: null,
 };
 
-const app = new App({ name: 'agy-memory-dashboard', version: '0.6.0' }, {});
+const app = new App({ name: 'agy-memory-dashboard', version: '0.8.0' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -1990,8 +1990,34 @@ function renderAuditTab() {
     `);
   }
 
+  const probesCard = (d.healthProbes || []).length > 0
+    ? `
+      <div class="card" style="margin-bottom:10px;">
+        <div class="card-head">
+          <strong>五维只读健康探针</strong>
+          <span class="badge ${s.overallHealth === 'ERROR' ? 'badge-danger' : s.overallHealth === 'WARN' ? 'badge-warn' : 'badge-ok'}">总评：${escapeHtml(s.overallHealth || 'OK')} · 严格只读</span>
+        </div>
+        <div class="meta-row" style="flex-wrap:wrap;gap:6px;margin-top:8px;">
+          ${d.healthProbes
+            .map((p) => {
+              const cls = p.status === 'ERROR'
+                ? 'badge-danger'
+                : p.status === 'WARN'
+                  ? 'badge-warn'
+                  : p.status === 'PENDING'
+                    ? 'badge-accent'
+                    : 'badge-ok';
+              return `<span class="badge ${cls}" title="${escapeHtml(p.detail || '')}">[${escapeHtml(p.status)}] ${escapeHtml(p.label)}</span>`;
+            })
+            .join('')}
+        </div>
+      </div>
+    `
+    : '';
+
   return `
     ${headerBar}
+    ${probesCard}
     <div class="card" style="margin-bottom:10px;">
       <div class="card-head">
         <strong>SessionStart 开场注入预算${s.hasConfigOverride ? ' <span class="badge badge-accent">自定义预算</span>' : ''}</strong>
