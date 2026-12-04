@@ -3,7 +3,7 @@
   <h1>哈基秘书 · AGY Memory</h1>
   <p>一个零依赖、KV-Cache 友好的 <strong>Google Antigravity</strong> 跨工作区轻量长期记忆插件</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.6.0-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.8.0-blue?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/deps-zero%20runtime-purple?style=flat-square" alt="zero-deps" />
