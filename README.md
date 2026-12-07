@@ -32,7 +32,9 @@
    - `memory_topic`：管理跨区主题页（`read` / `write` / `list`，`replace` 前自动留单份 `.bak`，引导附来源标注、原话摘录与认知演变史）；
    - `memory_audit`：零 LLM 确定性「清醒梦」体检（严格只读），检查预算截断风险、陈旧项目、高相似重复候选、`supersedes` 链及主题断链/孤儿页/别名冲突；
    - `memory_dashboard`：内置原生 **MCP App** 可视化记忆面板（支持 `aux_pane` 与 `global` 入口，内置 **2D Canvas `[[双链]]` 星图**、**录屏隐私遮罩**、**Markdown 预览导入**与一键清醒梦体检；`memory_ui_*` 工具均声明 `visibility: ["app"]`，对模型上下文零占用）。
-6. **首次会话主动引导（仅一次）**：全新安装后的第一个会话中，会自动向助手注入一次简短引导，主动告知你 `~/.agy-memory/` 独立账本位置以及跨设备同步/备份建议（若你有更顺手的方案，直接对话即可按你的习惯定制）。
+6. **首次会话轻量导览与按需家族教程（`haji-family-guide`）**：全新安装后的首次会话只附 3–4 行极简轻提示；日常零常驻占用，随时说出「哈基教程」或「什么时候用哪个插件」即可按本机实际已装成员按需展开速查导览。
+7. **L3 原话级双册归档与「原话档案」Tab（`v0.7.x`）**：`Stop` 钩子自动分离沉淀纯对话原话（`journal/`）与工具执行过程（`works/`），面板新增「原话档案」视图（含敏感字段脱敏与外置存储扩展位），支持按 `conversationId` 或日期区间流式溯源。
+8. **`v0.8.0` 三轻量安全与召回升级**：内置 Cookie / `Set-Cookie` 与常见高置信凭据同源脱敏、召回三道降噪闸门 + `0.35` 尾噪截断、以及防复活墓碑事件 + 5 维健康探针 + Windows 原子写重试。
 
 ## 环境要求
 
@@ -123,9 +125,9 @@ node scripts/install.mjs
 
 | 插件 | 仓库 | 核心定位 | 家族联动亮点 |
 | :--- | :--- | :--- | :--- |
-| **哈基秘书（当前项目）** | [`agy-memory`](https://github.com/cishengfu/agy-memory) | 跨工作区长期记忆、主题 `[[双链]]`、清醒梦体检与多端分片同步 | 记忆核心中枢：与随笔条件联动防走歪，为信使直聊提供只读摘要，被随身哈基米全量加密带走 |
-| **随身哈基米** | [`agy-pocket`](https://github.com/cishengfu/agy-pocket) | U 盘 AES-256-GCM 加密随身包、永久换机与借机零残留清痕还原 | 统一打包同步全家族插件、记忆库、随笔本与哨兵配置，并支持借机增量归巢合并 |
+| **哈基秘书（当前项目）** | [`agy-memory`](https://github.com/cishengfu/agy-memory) | 跨工作区长期记忆、主题 `[[双链]]`、L3 原话双册归档与清醒梦体检 | 记忆核心中枢：与随笔条件联动防走歪，为信使直聊提供只读摘要，被随身哈基米全量加密带走 |
+| **随身哈基米** | [`agy-pocket`](https://github.com/cishengfu/agy-pocket) | U 盘 AES-256-GCM 加密随身包、永久换机与借机零残留清痕还原 | 统一打包同步全家族插件、记忆库、随笔本、信使与哨兵配置，并支持借机增量归巢合并 |
 | **哈基随笔** | [`agy-scratchpad`](https://github.com/cishengfu/agy-scratchpad) | 零 Hook 侧边栏双栏 Markdown 暂存本与影子置顶常驻小抄 | 与哈基秘书条件性双写并只读探测墓碑自动清理，接收哈基信使一键转存情报 |
-| **哈基信使** | [`agy-pulse`](https://github.com/cishengfu/agy-pulse) | 零 Token 多源主动巡检（GitHub/RSS/本地Git/Gmail入箱）、永久侧边栏消息流与双模对话 | 消息流不占主会话上下文；哨兵式主动来信轻提醒；直聊只读参考记忆与随笔（跳过影子小抄），支持预览微调后转存随笔/秘书或双写互绑 |
-| **哈基的上下文哨兵** | [`agy-ctx-guard`](https://github.com/cishengfu/agy-ctx-guard) | 零依赖黄金舒适区双标尺 Token 水位监控与三档防降智提醒 | 高水位时自动探测本机是否安装哈基秘书，提示收口沉淀并无缝新开会话交接 |
-| **哈基的远视主义** | [`farsight`](https://github.com/cishengfu/farsight) | 轻量全局架构协作规则：先看终局、小步快跑、低成本顺手留门 | 配合哈基秘书沉淀架构决定，用哈基随笔承接显式标出的「暂缓项与预留门」 |
+| **哈基信使** | [`agy-pulse`](https://github.com/cishengfu/agy-pulse) | 零 Token 多源主动巡检（GitHub/RSS/B站收藏夹/本地Git/Gmail入箱）、永久侧边栏消息流与双模对话 | 消息流不占主会话上下文；仅限本轮来信轻提醒；支持 B 站收藏夹雷达与一键送学去重分流 |
+| **哈基哨兵** | [`agy-ctx-guard`](https://github.com/cishengfu/agy-ctx-guard) | 独立左侧栏哨戒控制台：黄金舒适区水位、只读 SQLite 多会话收件箱、客观交付回执与插件开销审计 | 高水位时自动探测本机是否安装哈基秘书，已安装时跳过冗余交接提示，直接无缝新开会话交接 |
+| **哈基的远视主义** | [`farsight`](https://github.com/cishengfu/farsight) | 轻量全局架构协作规则：先看终局、顺手留门、复核旧上限与排查必溯源全链路 | 配合哈基秘书沉淀架构决定，用哈基随笔承接显式标出的「暂缓项与预留门」 |
