@@ -3,7 +3,7 @@
   <h1>哈基秘书 · AGY Memory</h1>
   <p>一个零依赖、KV-Cache 友好的 <strong>Google Antigravity</strong> 跨工作区轻量长期记忆插件</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.8.0-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.8.1-blue?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/deps-zero%20runtime-purple?style=flat-square" alt="zero-deps" />
@@ -22,10 +22,10 @@
    - `memories/<deviceId>.jsonl`（并自动合并读取老版 `memories.jsonl`）：按本机设备分片追加记录跨区决定、经验与踩坑，遗忘/恢复同样写入追加式墓碑事件，Git 同步会检查本地分片记录，并在隔离副本中处理变基；
    - `topics/*.md`：跨工作区常青主题页（支持 `aliases`/`workspaces`/`pin` 元信息与 `[[双链]]` 互连）；
    - `sessions.jsonl` & `device.json` & `state.json` & `config.json`：均列入 `.gitignore`，仅本机保留，不参与多端同步（`config.json` 为可选本地预算覆盖，如 `sessionMaxChars` / `compactMaxChars`，带安全封顶）。
-2. **`SessionStart` 极薄路标注入（默认 ≤ 4500 字符）**：新会话启动时只注入一次，项目地图自适应单行路标（当前工作区置顶、超预算时动态收缩摘要并提示余量），跨区主题页仅注无结论路标（最多 8 条），避免截断并保护 KV-Cache 前缀缓存；每条跨区内容强标 `[本区]` / `[其他工作区]` / `来源` 防串台红线。内置零 Token 清醒梦提醒哨兵（平时 0 字符静默，仅在开场或 `/compact` 预算 ≥ 85%、子板块路标出现省略或超 14 天未体检时轻提示）。
+2. **`SessionStart` 极薄路标注入（默认 ≤ 4500 字符）**：新会话启动时只注入一次，采用 8 位短 ID 摘要、非当前工作区按单区 ≤ 2 条严格限流防刷屏；项目地图自适应单行路标（当前工作区置顶、超预算时动态收缩摘要并提示余量），跨区主题页仅注无结论路标（最多 8 条），避免截断并保护 KV-Cache 前缀缓存；每条跨区内容强标 `[本区]` / `[其他工作区]` / `来源` 防串台红线。内置零 Token 清醒梦提醒哨兵（平时 0 字符静默，仅在开场或 `/compact` 预算 ≥ 85%、子板块路标出现省略或超 14 天未体检时轻提示）。
 3. **`PreInvocation` 上下文压缩自动防失忆重注**：平时零注入，已实现 `/compact` 指令、步数回落与尾部压缩标记三路检测与防重复护栏（待真机 `/compact` 样本进一步校准，支持设置 `AGY_MEMORY_DEBUG=1` 记录 `~/.agy-memory/debug.log` 观测日志）。
 4. **`Stop` 毫秒级会话索引**：每轮结束同步更新元数据索引，零上下文占用。
-5. **极简本地 Stdio MCP 工具 + 原生 MCP App 可视化面板**：
+5. **分级懒加载本地 Stdio MCP 工具 + 原生 MCP App 可视化面板**（仅 `memory_remember` / `memory_recall` 保持 Eager，其余 4 个低频工具设为 Lazy 按需加载大幅降低常驻 Token）：
    - `memory_remember`：写入 `memory` / `project` / `preference`（支持 `supersedes`）；
    - `memory_recall`：按关键词（支持中文无空格 2-gram 重叠与轻量 **IDF 权重排序**）、工作区或 `conversationId` 检索记忆，支持跨区主题页检索与 **1 跳 `[[双链]]` 自动展开**，并可拉取历史会话原话证据；
    - `memory_forget`：标记「别再提」或恢复遗忘（多命中时返回候选列表防止误删）；
