@@ -199,7 +199,7 @@ const TOOLS = [
         },
         maxChainLength: {
           type: 'integer',
-          description: 'supersedes 更正链深度告警阈值，默认 3。',
+          description: 'supersedes 更正链深度告警阈值，默认 5。',
         },
       },
     },

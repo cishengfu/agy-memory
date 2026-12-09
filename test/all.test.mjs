@@ -890,6 +890,14 @@ test('audit: 零 LLM 确定性体检能检出坏行、陈旧项目、重复候�
     assert.equal(report.summary.forkCount, 1);
     assert.equal(report.summary.longChainCount, 1);
 
+    // 默认阈值应为 5 层：3 层更正链不触发偏长告警
+    const defaultReport = auditMemories(dir, {
+      staleDays: 30,
+      now: '2026-11-28T01:00:00+08:00',
+    });
+    assert.equal(defaultReport.summary.longChainCount, 0);
+    assert.match(defaultReport.markdown, /深度告警 ≥ 5/);
+
     assert.match(report.markdown, /\[old-proj\]/);
     assert.match(report.markdown, /悬空引用/);
     assert.match(report.markdown, /分叉冲突/);
@@ -899,6 +907,23 @@ test('audit: 零 LLM 确定性体检能检出坏行、陈旧项目、重复候�
     // 严格只读：所有文件字节未变
     assert.equal(fs.readFileSync(memPath, 'utf8'), beforeMemRaw);
     assert.equal(fs.readFileSync(path.join(dir, 'projects.md'), 'utf8'), beforeProjRaw);
+
+    // 延伸至 5 层更正链时，默认阈值应触发告警
+    const m4 = addMemory(dir, {
+      workspace: 'fresh-proj',
+      summary: '更正链条测试节点 4',
+      supersedes: m3.record.id,
+    });
+    addMemory(dir, {
+      workspace: 'fresh-proj',
+      summary: '更正链条测试节点 5',
+      supersedes: m4.record.id,
+    });
+    const deepReport = auditMemories(dir, {
+      staleDays: 30,
+      now: '2026-11-28T01:00:00+08:00',
+    });
+    assert.equal(deepReport.summary.longChainCount, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
