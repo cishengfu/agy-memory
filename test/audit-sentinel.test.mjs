@@ -179,8 +179,8 @@ test('清醒梦监控：/compact 重注撞线或截断时 auditMemories 与哨�
 
   for (let i = 1; i <= 6; i++) {
     addMemory(dir, {
-      workspace: 'ws-compact',
-      summary: `第 ${i} 条用于撑满压缩重注的记忆摘要内容，验证截断与高水位告警逻辑是否精准命中`,
+      workspace: 'global',
+      summary: `第 ${i} 条用于撑满压缩重注的本区记忆摘要内容，验证截断与高水位告警逻辑是否精准命中，补充足够文本确保超过八百字符阈值`,
       category: 'lesson',
     });
   }
@@ -194,7 +194,6 @@ test('清醒梦监控：/compact 重注撞线或截断时 auditMemories 与哨�
   assert.ok(report.details.tips.some((tip) => tip.includes('/compact')));
 
   const ctx = buildSessionStartContext(dir, {
-    cwd: 'ws-compact',
     includeAuditReminder: true,
     now: new Date('2026-11-30T12:00:00+08:00'),
   });

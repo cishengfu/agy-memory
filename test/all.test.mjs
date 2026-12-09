@@ -29,8 +29,10 @@ import {
 import {
   buildCompactReinjectContext,
   buildSessionStartContext,
+  formatMemoryDigestLines,
   formatPreferenceRoadmapLines,
   formatProjectRoadmapLines,
+  formatShortMemoryId,
   formatTopicRoadmapLines,
 } from '../lib/inject.mjs';
 import { recallMemories } from '../lib/recall.mjs';
@@ -600,10 +602,12 @@ test('install.mjs 端到端: 生成完整插件包且二次安装不覆盖用户
 
     const mcpCfg = JSON.parse(fs.readFileSync(path.join(res1.targetDir, 'mcp_config.json'), 'utf8'));
     assert.equal(mcpCfg.mcpServers['agy-memory'].env.AGY_MEMORY_HOME, dataDir);
+    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_remember.eager, true);
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_recall.eager, true);
-    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_audit.eager, true);
-    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_topic.eager, true);
-    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_dashboard.eager, true);
+    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_forget.eager, false);
+    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_audit.eager, false);
+    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_topic.eager, false);
+    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_dashboard.eager, false);
     const shippedPanel = path.join(REPO_ROOT, 'ui', 'dashboard.html');
     const installedPanel = path.join(res1.targetDir, 'ui', 'dashboard.html');
     assert.equal(fs.existsSync(installedPanel), fs.existsSync(shippedPanel));
@@ -3125,4 +3129,34 @@ test('install: resolveNodeRuntime 在 agy-node 模式下附加 ELECTRON_RUN_AS_N
   assert.equal(agyMode.mcpCommand, fakeAgy);
   assert.deepEqual(agyMode.mcpEnvExtra, { ELECTRON_RUN_AS_NODE: '1' });
   assert.equal(agyMode.hookExecPath, 'agy-node');
+});
+
+test('inject: 记忆摘要压缩长 UUID 为 8 位短前缀并对非当前工作区按单区限流防刷屏', () => {
+  assert.equal(
+    formatShortMemoryId('mem-20261208-0a2070a8b0f9d9a8a5bbc1f9a01b51ad'),
+    'mem-20261208-0a2070a8'
+  );
+  assert.equal(formatShortMemoryId('mem-20261128-b60b76'), 'mem-20261128-b60b76');
+
+  const memories = [
+    { id: 'mem-20261209-11111111aaaa1111aaaa1111aaaa1111', ts: '2026-12-09 10:00:00', workspace: 'global', category: 'workflow', summary: '本区记忆1' },
+    { id: 'mem-20261208-22222222bbbb2222bbbb2222bbbb2222', ts: '2026-12-08 10:00:00', workspace: 'game-a', category: 'workflow', summary: '游戏A-1' },
+    { id: 'mem-20261208-33333333cccc3333cccc3333cccc3333', ts: '2026-12-08 09:00:00', workspace: 'game-a', category: 'decision', summary: '游戏A-2' },
+    { id: 'mem-20261208-44444444dddd4444dddd4444dddd4444', ts: '2026-12-08 08:00:00', workspace: 'game-a', category: 'note', summary: '游戏A-3不应刷屏' },
+    { id: 'mem-20261208-55555555eeee5555eeee5555eeee5555', ts: '2026-12-08 07:00:00', workspace: 'game-a', category: 'workflow', summary: '游戏A-4不应刷屏' },
+    { id: 'mem-20261207-66666666ffff6666ffff6666ffff6666', ts: '2026-12-07 07:00:00', workspace: 'proj-b', category: 'lesson', summary: '项目B-1' },
+  ];
+
+  const digest = formatMemoryDigestLines(memories, 'global', {
+    totalLimit: 8,
+    sameLimit: 4,
+    otherLimit: 4,
+    maxPerOtherWs: 2,
+  });
+  const lines = digest.split('\n');
+  assert.equal(lines.length, 4, '应保留 1 条本区 + 最多 2 条 game-a + 1 条 proj-b，不再用 game-a 倒灌空位');
+  assert.match(digest, /id:mem-20261209-11111111\)/);
+  assert.doesNotMatch(digest, /11111111aaaa/);
+  assert.doesNotMatch(digest, /游戏A-3不应刷屏/);
+  assert.match(digest, /项目B-1/);
 });

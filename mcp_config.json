@@ -13,16 +13,16 @@
           "eager": true
         },
         "memory_forget": {
-          "eager": true
+          "eager": false
         },
         "memory_audit": {
-          "eager": true
+          "eager": false
         },
         "memory_topic": {
-          "eager": true
+          "eager": false
         },
         "memory_dashboard": {
-          "eager": true
+          "eager": false
         }
       }
     }
