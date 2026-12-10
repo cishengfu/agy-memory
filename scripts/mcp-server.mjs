@@ -18,6 +18,20 @@ import {
 } from '../lib/store.mjs';
 import { recallMemories } from '../lib/recall.mjs';
 import { auditMemories } from '../lib/audit.mjs';
+import {
+  applyDreamProposals,
+  formatDreamStatusMarkdown,
+  getDreamStatus,
+  proposeDreamActions,
+  rejectDreamProposals,
+  rollbackDreamSnapshot,
+} from '../lib/dream.mjs';
+import {
+  inspectMaintenance,
+  runMaintenance,
+  setDreamQueueItemDismissed,
+  syncDreamQueueFromAudit,
+} from '../lib/maintain.mjs';
 import { buildDashboardSnapshot } from '../lib/dashboard.mjs';
 import { commitImportData, parseImportMarkdown } from '../lib/import.mjs';
 import { listTopics, readTopic, writeTopic } from '../lib/topics.mjs';
@@ -202,6 +216,49 @@ const TOOLS = [
           description: 'supersedes 更正链深度告警阈值，默认 5。',
         },
       },
+    },
+  },
+  {
+    name: 'memory_dream',
+    description:
+      '哈基秘书「清醒梦」定期优化与双层清理引擎：支持 status（查机械保洁状态、待办队列与待审提案）、maintain（执行或预演零 LLM 机械保洁）、propose（起草语义级整理提案，仅落草稿不改正式账本）、apply（经用户明确确认后强制先建回滚快照再原子落盘）、reject（驳回提案）与 rollback（按快照一键回滚）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'maintain', 'propose', 'apply', 'reject', 'rollback'],
+          description: '操作类型：status / maintain / propose / apply / reject / rollback。',
+        },
+        dryRun: {
+          type: 'boolean',
+          description: '仅 action=maintain 时有效：设为 true 只读预演可清理项，不修改任何文件。',
+        },
+        proposals: {
+          type: 'array',
+          items: { type: 'object' },
+          description:
+            '仅 action=propose 时有效：结构化提案数组，每项含 kind（sink_project_detail | merge_memory | trim_summary | forget_memory | update_project | fix_topic）、reason、queueItemId（可选）与 payload。',
+        },
+        proposalIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '仅 action=apply / reject 时有效：要批准或驳回的提案 ID 数组。',
+        },
+        applyAll: {
+          type: 'boolean',
+          description: '仅 action=apply 时有效：设为 true 批准全部待审提案（须经用户确认）。',
+        },
+        reason: {
+          type: 'string',
+          description: '仅 action=reject 时有效：可选驳回原因。',
+        },
+        snapshotId: {
+          type: 'string',
+          description: '仅 action=rollback 时有效：要回滚的快照 ID（省略则回滚最近一次未回滚快照）。',
+        },
+      },
+      required: ['action'],
     },
   },
   {
@@ -435,6 +492,61 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'memory_ui_dream_status',
+    description: '（仅面板调用）拉取清醒梦机械保洁状态、语义待办清单、待审提案与可回滚快照列表。',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'memory_ui_maintain',
+    description: '（仅面板调用）在侧边栏预演或执行一次零 LLM 确定性机械保洁。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dryRun: { type: 'boolean' },
+      },
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
+  {
+    name: 'memory_ui_dream_action',
+    description: '（仅面板调用）在侧边栏批准/驳回清醒梦提案、忽略/恢复待办项或回滚上次快照。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['apply', 'reject', 'rollback', 'dismiss_queue', 'restore_queue'],
+        },
+        proposalIds: {
+          type: 'array',
+          items: { type: 'string' },
+        },
+        applyAll: { type: 'boolean' },
+        reason: { type: 'string' },
+        snapshotId: { type: 'string' },
+        queueItemId: { type: 'string' },
+      },
+      required: ['action'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
 ];
 
 /**
@@ -618,10 +730,91 @@ function handleToolCall(name, args = {}) {
     });
     try {
       markAuditCompleted(dataDir);
+      syncDreamQueueFromAudit(dataDir, report);
     } catch {
-      // 记录体检时间失败不影响返回体检报告
+      // 记录体检时间或待办队列失败不影响返回体检报告
     }
     return textResult(report.markdown);
+  }
+
+  if (name === 'memory_dream') {
+    const action = String(args.action || '').trim();
+    if (action === 'status') {
+      const status = getDreamStatus(dataDir);
+      return textResult(formatDreamStatusMarkdown(status));
+    }
+    if (action === 'maintain') {
+      const res = args.dryRun
+        ? inspectMaintenance(dataDir)
+        : runMaintenance(dataDir, { trigger: 'manual' });
+      const s = res.summary;
+      const modeLabel = s.dryRun ? '只读预演' : '执行完成';
+      const lines = [
+        `### 清醒梦零 LLM 机械保洁（${modeLabel}）`,
+        `- 超期备份 (.bak)：${s.removedBakCount} 个｜残留临时 (.tmp)：${s.removedTmpCount} 个`,
+        `- 日志轮转：${s.rotatedLogCount} 个｜隔离坏会话行：${s.quarantinedSessionBadLines} 条｜修剪过期会话守卫：${s.prunedConvGuards} 条`,
+        `- 预计/已释放空间：${s.reclaimedBytes} 字节｜体检总评：${s.overallHealth}｜语义待办：${s.dreamQueueActive}/${s.dreamQueueTotal} 项`,
+      ];
+      if (res.warnings.length > 0) {
+        lines.push(`- 警告：${res.warnings.join('；')}`);
+      }
+      return textResult(lines.join('\n'));
+    }
+    if (action === 'propose') {
+      try {
+        const res = proposeDreamActions(dataDir, args.proposals);
+        const lines = [
+          `已生成 **${res.created.length}** 条清醒梦待审提案（仅落草稿，尚未改动正式账本；当前待审总计 ${res.pendingCount} 条）：`,
+          ...res.created.map((p) => `- \`${p.id}\` [${p.kind}] ${p.title}`),
+          '',
+          '请由用户在对话或侧边栏「清醒梦体检」面板确认后，再调用 `memory_dream(action="apply", proposalIds=[...])` 落盘。',
+        ];
+        return textResult(lines.join('\n'));
+      } catch (err) {
+        return textResult(err?.message || '起草清醒梦提案失败', true);
+      }
+    }
+    if (action === 'apply') {
+      try {
+        const res = applyDreamProposals(dataDir, {
+          proposalIds: args.proposalIds,
+          applyAll: Boolean(args.applyAll),
+        });
+        if (!res.ok && res.applied.length === 0) {
+          return textResult(res.error || '未能落盘任何提案', true);
+        }
+        const lines = [
+          `清醒梦提案落盘完成（回滚快照：\`${res.snapshotId}\`）：成功 **${res.applied.length}** 条，失败 **${res.failed.length}** 条。`,
+          ...res.applied.map((a) => `- ✅ \`${a.id}\` ${a.title}`),
+          ...res.failed.map((f) => `- ⚠️ \`${f.id}\` ${f.error}`),
+          '',
+          `如不满意，随时可调用 \`memory_dream(action="rollback", snapshotId="${res.snapshotId}")\` 一键恢复。`,
+        ];
+        return textResult(lines.join('\n'), res.failed.length > 0 && res.applied.length === 0);
+      } catch (err) {
+        return textResult(err?.message || '落盘清醒梦提案失败', true);
+      }
+    }
+    if (action === 'reject') {
+      try {
+        const res = rejectDreamProposals(dataDir, args.proposalIds, { reason: args.reason });
+        return textResult(`已驳回 ${res.rejectedIds.length} 条提案（当前剩余待审 ${res.pendingCount} 条）。`);
+      } catch (err) {
+        return textResult(err?.message || '驳回提案失败', true);
+      }
+    }
+    if (action === 'rollback') {
+      try {
+        const res = rollbackDreamSnapshot(dataDir, { snapshotId: args.snapshotId });
+        return textResult(
+          `已按快照 \`${res.snapshotId}\` 完成一键回滚：恢复 ${res.restoredFiles.length} 个账本文件` +
+            `${res.removedCreatedFiles.length > 0 ? `，清理新建文件 ${res.removedCreatedFiles.length} 个` : ''}，关联提案已标记为 rolled_back。`
+        );
+      } catch (err) {
+        return textResult(err?.message || '回滚清醒梦快照失败', true);
+      }
+    }
+    return textResult(`不支持的 action：${action}`, true);
   }
 
   if (name === 'memory_topic') {
@@ -749,8 +942,9 @@ function handleToolCall(name, args = {}) {
     });
     try {
       markAuditCompleted(dataDir);
+      syncDreamQueueFromAudit(dataDir, report);
     } catch {
-      // 记录体检时间失败不影响返回体检报告
+      // 记录体检时间或待办队列失败不影响返回体检报告
     }
     return appResult(JSON.stringify(report), report);
   }
@@ -854,6 +1048,46 @@ function handleToolCall(name, args = {}) {
     child.unref();
     const payload = { opened: true, target, path: openDir };
     return appResult(JSON.stringify(payload), payload);
+  }
+
+  if (name === 'memory_ui_dream_status') {
+    const status = getDreamStatus(dataDir);
+    return appResult(JSON.stringify(status), status);
+  }
+
+  if (name === 'memory_ui_maintain') {
+    const res = args.dryRun
+      ? inspectMaintenance(dataDir)
+      : runMaintenance(dataDir, { trigger: 'ui' });
+    const status = getDreamStatus(dataDir);
+    const payload = { result: res, status };
+    return appResult(JSON.stringify(payload), payload);
+  }
+
+  if (name === 'memory_ui_dream_action') {
+    const action = String(args.action || '').trim();
+    try {
+      let actionResult = null;
+      if (action === 'apply') {
+        actionResult = applyDreamProposals(dataDir, {
+          proposalIds: args.proposalIds,
+          applyAll: Boolean(args.applyAll),
+        });
+      } else if (action === 'reject') {
+        actionResult = rejectDreamProposals(dataDir, args.proposalIds, { reason: args.reason });
+      } else if (action === 'rollback') {
+        actionResult = rollbackDreamSnapshot(dataDir, { snapshotId: args.snapshotId });
+      } else if (action === 'dismiss_queue' || action === 'restore_queue') {
+        actionResult = setDreamQueueItemDismissed(dataDir, args.queueItemId, action === 'dismiss_queue');
+      } else {
+        return textResult(`不支持的清醒梦操作：${action}`, true);
+      }
+      const status = getDreamStatus(dataDir);
+      const payload = { ok: Boolean(actionResult?.ok !== false), action, result: actionResult, status };
+      return appResult(JSON.stringify(payload), payload, payload.ok === false);
+    } catch (err) {
+      return textResult(err?.message || '执行清醒梦操作失败', true);
+    }
   }
 
   return textResult(`未知工具：${name}`, true);

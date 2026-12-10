@@ -478,6 +478,7 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
         'memory_recall',
         'memory_forget',
         'memory_audit',
+        'memory_dream',
         'memory_topic',
         'memory_dashboard',
         'memory_ui_snapshot',
@@ -488,6 +489,9 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
         'memory_ui_import_commit',
         'memory_ui_l3_query',
         'memory_ui_l3_open_dir',
+        'memory_ui_dream_status',
+        'memory_ui_maintain',
+        'memory_ui_dream_action',
       ]
     );
 

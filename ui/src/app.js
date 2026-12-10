@@ -64,6 +64,11 @@ const state = {
   topicDetail: null,
   auditReport: null,
   lastAuditTime: '',
+  dreamStatus: null,
+  dreamPreview: null,
+  dreamBusy: false,
+  dreamPromptOpen: false,
+  dreamApiMissing: false,
   loading: true,
   auditLoading: false,
   l3Stats: null,
@@ -296,20 +301,113 @@ async function openTopic(nameOrSlug) {
   renderContent();
 }
 
+async function loadDreamStatus() {
+  try {
+    const status = await callAppTool('memory_ui_dream_status', {});
+    state.dreamStatus = status || null;
+    state.dreamApiMissing = false;
+  } catch (err) {
+    if (isMcpToolNotFoundError(err?.message)) {
+      state.dreamApiMissing = true;
+    }
+  }
+}
+
+async function runMaintenanceAction(dryRun = false) {
+  if (state.dreamBusy) return;
+  state.dreamBusy = true;
+  renderContent();
+  try {
+    const payload = await callAppTool('memory_ui_maintain', { dryRun: Boolean(dryRun) });
+    if (payload?.status) {
+      state.dreamStatus = payload.status;
+    }
+    const res = payload?.result;
+    if (dryRun) {
+      state.dreamPreview = res || null;
+      const s = res?.summary || {};
+      const totalItems =
+        (s.removedBakCount || 0) +
+        (s.removedTmpCount || 0) +
+        (s.rotatedLogCount || 0) +
+        (s.quarantinedSessionBadLines || 0) +
+        (s.prunedConvGuards || 0);
+      showToast(totalItems > 0 ? `预演完成：发现 ${totalItems} 项可机械清理` : '预演完成：当前无过期垃圾可清理');
+    } else {
+      state.dreamPreview = null;
+      const s = res?.summary || {};
+      showToast(
+        `机械保洁完成：释放 ${formatBytes(s.reclaimedBytes || 0)}，语义待办 ${s.dreamQueueActive ?? 0} 项`
+      );
+      await runAudit({ manual: false });
+    }
+  } catch (err) {
+    if (isMcpToolNotFoundError(err?.message)) {
+      state.dreamApiMissing = true;
+      showToast('检测到新功能接口，请重载窗口后再试');
+    } else {
+      showToast(err?.message || '机械保洁执行失败');
+    }
+  } finally {
+    state.dreamBusy = false;
+    renderContent();
+  }
+}
+
+async function runDreamProposalAction(args, successMsg) {
+  if (state.dreamBusy) return;
+  state.dreamBusy = true;
+  renderContent();
+  try {
+    const payload = await callAppTool('memory_ui_dream_action', args);
+    if (payload?.status) {
+      state.dreamStatus = payload.status;
+    }
+    showToast(successMsg);
+    await Promise.all([runAudit({ manual: false }), loadSnapshot()]);
+  } catch (err) {
+    if (isMcpToolNotFoundError(err?.message)) {
+      state.dreamApiMissing = true;
+      showToast('检测到新功能接口，请重载窗口后再试');
+    } else {
+      showToast(err?.message || '清醒梦操作失败');
+    }
+  } finally {
+    state.dreamBusy = false;
+    renderContent();
+  }
+}
+
+function buildDreamCleanupPromptText() {
+  const scopeText = state.workspace ? `工作区「${state.workspace}」` : '全部跨工作区';
+  const activeQueue = (state.dreamStatus?.queue?.items || []).filter((i) => !i.dismissed);
+  const hintItems = activeQueue.length > 0
+    ? activeQueue.slice(0, 6).map((i) => `- [${i.kind}] ${i.title}`).join('\n')
+    : (state.auditReport?.details?.tips || []).slice(0, 5).map((t) => `- ${t}`).join('\n');
+  return [
+    `请根据哈基秘书的清醒梦体检结果，对${scopeText}做一次语义级整理，并用 memory_dream(action="propose") 生成结构化待审提案（先只出提案草案供我确认，不要直接修改正式账本）：`,
+    hintItems || '- 请先调用 memory_dream(action="status") 读取待办清单并起草优化提案。',
+  ].join('\n');
+}
+
 async function runAudit(opts = {}) {
   if (state.auditLoading) return;
   const manual = Boolean(opts?.manual);
   state.auditLoading = true;
   renderContent();
   try {
-    const report = await callAppTool('memory_ui_audit', {
-      ...(state.workspace ? { workspace: state.workspace } : {}),
-    });
+    const [report] = await Promise.all([
+      callAppTool('memory_ui_audit', {
+        ...(state.workspace ? { workspace: state.workspace } : {}),
+      }),
+      loadDreamStatus(),
+    ]);
     if (!report) {
       throw new Error('体检结果为空');
     }
     state.auditReport = report;
     state.lastAuditTime = formatClockTime();
+    await loadDreamStatus();
     if (manual) {
       const s = report.summary || {};
       const d = report.details || {};
@@ -593,22 +691,74 @@ function mountShell() {
     }
 
     if (action === 'ask-ai-cleanup') {
-      if (!state.canSendMessage) return;
-      try {
-        const scopeText = state.workspace ? `工作区「${state.workspace}」的` : '全部跨工作区';
-        const res = await app.sendMessage({
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: `请根据 memory_audit 刚查出的${scopeText}体检报告，带我做一次 1 分钟「清醒梦」记忆归并整理（用 supersedes 合并重复项、清理悬空或陈旧条目、补齐主题双链与来源标注）。`,
-            },
-          ],
-        });
-        showToast(res?.isError ? '宿主拒绝发送消息' : '已发送到当前对话');
-      } catch (err) {
-        showToast(err?.message || '发送失败');
+      if (state.canSendMessage) {
+        try {
+          const res = await app.sendMessage({
+            role: 'user',
+            content: [{ type: 'text', text: buildDreamCleanupPromptText() }],
+          });
+          showToast(res?.isError ? '宿主拒绝发送消息' : '已发送到当前对话');
+        } catch (err) {
+          showToast(err?.message || '发送失败');
+        }
+      } else {
+        state.dreamPromptOpen = !state.dreamPromptOpen;
+        renderContent();
       }
+      return;
+    }
+
+    if (action === 'copy-dream-prompt') {
+      const box = document.getElementById('dream-prompt-textarea');
+      const text = box ? box.value : buildDreamCleanupPromptText();
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('已复制整理指令，粘贴发给知遥即可起草提案');
+      } catch {
+        if (box) {
+          box.focus();
+          box.select();
+        }
+        showToast('请按 Ctrl+C 复制已选中的整理指令');
+      }
+      return;
+    }
+
+    if (action === 'dream-maintain-preview') {
+      await runMaintenanceAction(true);
+      return;
+    }
+
+    if (action === 'dream-maintain-run') {
+      await runMaintenanceAction(false);
+      return;
+    }
+
+    if (action === 'dream-apply-one') {
+      const id = target.getAttribute('data-id') || '';
+      if (!id) return;
+      await runDreamProposalAction({ action: 'apply', proposalIds: [id] }, `已批准落盘提案 ${id}（已建回滚快照）`);
+      return;
+    }
+
+    if (action === 'dream-apply-all') {
+      await runDreamProposalAction({ action: 'apply', applyAll: true }, '已批准落盘全部待审提案（已建回滚快照）');
+      return;
+    }
+
+    if (action === 'dream-reject-one') {
+      const id = target.getAttribute('data-id') || '';
+      if (!id) return;
+      await runDreamProposalAction({ action: 'reject', proposalIds: [id] }, `已驳回提案 ${id}`);
+      return;
+    }
+
+    if (action === 'dream-rollback') {
+      const snapId = target.getAttribute('data-id') || '';
+      await runDreamProposalAction(
+        { action: 'rollback', ...(snapId ? { snapshotId: snapId } : {}) },
+        '已按快照一键回滚清醒梦改动'
+      );
       return;
     }
 
@@ -1842,7 +1992,192 @@ function bindArchiveEvents() {
   }
 }
 
+const DREAM_KIND_LABELS = {
+  sink_project_detail: '项目细节沉降',
+  merge_memory: '重复记忆合并',
+  trim_summary: '精简摘要',
+  forget_memory: '软隐藏记忆',
+  update_project: '更新项目地图',
+  fix_topic: '修复跨区主题',
+};
+
+function renderDreamProposalDiff(p) {
+  const b = p.before || {};
+  const pl = p.payload || {};
+  let beforeText = '';
+  let afterText = '';
+
+  if (p.kind === 'sink_project_detail') {
+    beforeText = `[${b.workspace || pl.workspace}] 现状：${b.summary || ''}\n细节（${b.detailLength ?? (b.detail || '').length} 字）：\n${b.detail || '（空）'}`;
+    const memLines = (pl.memories || []).map((m, i) => `${i + 1}. [${m.category || 'lesson'}] ${m.summary}`).join('\n');
+    afterText = `[${pl.workspace}] 现状：${pl.summary || ''}\n精简细节（${(pl.detail || '').length} 字）：\n${pl.detail || '（空）'}\n\n沉入长期记忆（${(pl.memories || []).length} 条）：\n${memLines}`;
+  } else if (p.kind === 'merge_memory') {
+    const sup = b.supersedes || {};
+    const fgs = (b.forgetTargets || []).map((t) => `- ${t.id}：${t.summary}`).join('\n');
+    beforeText = `主干旧条 ${sup.id || ''}：${sup.summary || ''}${fgs ? `\n冗余待隐藏：\n${fgs}` : ''}`;
+    afterText = `合并新条（supersedes ${pl.supersedesId || ''}）：\n${pl.keepSummary || ''}${pl.keepDetail ? `\n细节：${pl.keepDetail}` : ''}`;
+  } else if (p.kind === 'trim_summary') {
+    beforeText = `${b.id || pl.targetId}（${b.summaryLength ?? 0} 字）：\n${b.summary || ''}`;
+    afterText = `精简后（${(pl.newSummary || '').length} 字）：\n${pl.newSummary || ''}${pl.newDetail ? `\n细节：${pl.newDetail}` : ''}`;
+  } else if (p.kind === 'forget_memory') {
+    beforeText = `${b.id || pl.targetId} [${b.workspace || ''}]：\n${b.summary || ''}`;
+    afterText = `标为「别再提」（软隐藏可撤回）\n原因：${pl.reason || p.reason || ''}`;
+  } else if (p.kind === 'update_project') {
+    beforeText = `[${b.workspace || pl.workspace}] 现状：${b.summary || ''}\n细节：${b.detail || '（空）'}`;
+    afterText = `[${pl.workspace}] 现状：${pl.summary || ''}\n细节：${pl.detail || '（空）'}`;
+  } else if (p.kind === 'fix_topic') {
+    beforeText = b.exists ? `[[${b.title || pl.name}]]（现有预览）：\n${b.bodyPreview || ''}` : `新建主题 [[${pl.name}]]`;
+    afterText = `模式：${pl.mode || 'replace'}\n${String(pl.content || '').slice(0, 320)}`;
+  }
+
+  return `
+    <div class="dream-diff-grid">
+      <div class="dream-diff-box"><div class="dream-diff-label">改前（当前账本原文）</div>${escapeHtml(beforeText)}</div>
+      <div class="dream-diff-box after"><div class="dream-diff-label">改后（批准后生效）</div>${escapeHtml(afterText)}</div>
+    </div>
+  `;
+}
+
+function renderMaintenanceAndDreamSection() {
+  if (state.dreamApiMissing) {
+    return `
+      <div class="card" style="margin-bottom:10px;">
+        <div class="card-head">
+          <strong>清醒梦定期优化与机械保洁</strong>
+          <span class="badge badge-warn">需重载窗口</span>
+        </div>
+        <div class="card-detail" style="margin-top:6px;">检测到新版清醒梦优化接口，重载当前 Antigravity 窗口后即可使用一键机械保洁、提案确认与快照回滚。</div>
+      </div>
+    `;
+  }
+
+  const ds = state.dreamStatus;
+  const m = ds?.maintenance || {};
+  const cfg = m.config || {};
+  const sched = m.schedule || {};
+  const lastSum = m.lastSummary;
+  const pendingProposals = (ds?.proposals || []).filter((p) => p.status === 'pending');
+  const latestSnap = ds?.latestRollbackableSnapshot || null;
+
+  let schedBadge = '<span class="badge badge-ok">周期正常</span>';
+  if (cfg.enabled === false) {
+    schedBadge = '<span class="badge">定期已关闭</span>';
+  } else if (sched.due) {
+    schedBadge = '<span class="badge badge-warn">已到期待保洁</span>';
+  }
+
+  const lastLine = m.lastMaintenanceAt
+    ? `上次保洁：${escapeHtml(formatShortTime(m.lastMaintenanceAt))}${
+        lastSum
+          ? `（清理 .bak ${lastSum.removedBakCount || 0} / .tmp ${lastSum.removedTmpCount || 0}、轮转日志 ${lastSum.rotatedLogCount || 0}、释放 ${escapeHtml(formatBytes(lastSum.reclaimedBytes || 0))}）`
+          : ''
+      }`
+    : '尚未执行过机械保洁（随 auto-backup 每 ' + (cfg.intervalDays || 7) + ' 天自动联动，也可下方一键触发）。';
+
+  let previewBar = '';
+  if (state.dreamPreview?.summary) {
+    const ps = state.dreamPreview.summary;
+    previewBar = `
+      <div class="dream-preview-bar">
+        <strong>只读预演结果：</strong>可清理超期 .bak <strong>${ps.removedBakCount || 0}</strong> 个、残留 .tmp <strong>${ps.removedTmpCount || 0}</strong> 个、轮转日志 <strong>${ps.rotatedLogCount || 0}</strong> 个、隔离坏会话行 <strong>${ps.quarantinedSessionBadLines || 0}</strong> 条、修剪过期会话守卫 <strong>${ps.prunedConvGuards || 0}</strong> 条（预计释放 ${escapeHtml(formatBytes(ps.reclaimedBytes || 0))}，不触碰任何活跃记忆）。
+      </div>
+    `;
+  }
+
+  const promptCard = state.dreamPromptOpen
+    ? `
+      <div class="card" style="margin-bottom:10px;">
+        <div class="card-head">
+          <strong>整理工单指令（复制发给知遥起草提案）</strong>
+          <button type="button" class="btn btn-primary" data-action="copy-dream-prompt">一键复制指令</button>
+        </div>
+        <textarea id="dream-prompt-textarea" class="dream-prompt-box" readonly>${escapeHtml(buildDreamCleanupPromptText())}</textarea>
+      </div>
+    `
+    : '';
+
+  const proposalsCard = pendingProposals.length > 0 || latestSnap
+    ? `
+      <div class="card" style="margin-bottom:10px;">
+        <div class="card-head">
+          <strong>清醒梦语义提案审阅${pendingProposals.length > 0 ? `（待确认 ${pendingProposals.length} 条）` : ''}</strong>
+          <div class="meta-row">
+            ${
+              pendingProposals.length > 1
+                ? `<button type="button" class="btn btn-primary" data-action="dream-apply-all" ${state.dreamBusy ? 'disabled' : ''}>全部批准落盘（自动建快照）</button>`
+                : ''
+            }
+          </div>
+        </div>
+        ${
+          pendingProposals.length > 0
+            ? pendingProposals
+                .map(
+                  (p) => `
+                <div class="card" style="margin-top:8px;">
+                  <div class="card-head">
+                    <div>
+                      <span class="badge badge-accent">${escapeHtml(DREAM_KIND_LABELS[p.kind] || p.kind)}</span>
+                      <strong style="margin-left:6px;">${escapeHtml(p.title || p.id)}</strong>
+                    </div>
+                    <div class="meta-row">
+                      <button type="button" class="btn btn-primary" data-action="dream-apply-one" data-id="${escapeHtml(p.id)}" ${state.dreamBusy ? 'disabled' : ''}>批准落盘</button>
+                      <button type="button" class="btn" data-action="dream-reject-one" data-id="${escapeHtml(p.id)}" ${state.dreamBusy ? 'disabled' : ''}>驳回</button>
+                    </div>
+                  </div>
+                  <div class="card-detail" style="margin-top:4px;">理由：${escapeHtml(p.reason || '')} · <span class="mono">${escapeHtml(p.id)}</span></div>
+                  ${renderDreamProposalDiff(p)}
+                </div>
+              `
+                )
+                .join('')
+            : '<div class="card-detail" style="margin-top:6px;">当前没有待审提案。</div>'
+        }
+        ${
+          latestSnap
+            ? `
+            <div class="dream-rollback-bar">
+              <span>最近可回滚快照：<span class="mono">${escapeHtml(latestSnap.id)}</span>（${escapeHtml(formatShortTime(latestSnap.createdAt))} · ${latestSnap.proposalIds?.length || 0} 条提案）</span>
+              <button type="button" class="btn" data-action="dream-rollback" data-id="${escapeHtml(latestSnap.id)}" ${state.dreamBusy ? 'disabled' : ''}>回滚上次清醒梦</button>
+            </div>
+          `
+            : ''
+        }
+      </div>
+    `
+    : '';
+
+  return `
+    <div class="card" style="margin-bottom:10px;">
+      <div class="card-head">
+        <div class="meta-row">
+          <strong>定期机械保洁（零 LLM · 每 ${cfg.intervalDays || 7} 天联动 auto-backup）</strong>
+          ${schedBadge}
+        </div>
+        <div class="meta-row">
+          <button type="button" class="btn" data-action="dream-maintain-preview" ${state.dreamBusy ? 'disabled' : ''}>预览可清理项</button>
+          <button type="button" class="btn btn-primary" data-action="dream-maintain-run" ${state.dreamBusy ? 'disabled' : ''}>${state.dreamBusy ? '执行中...' : '立即机械保洁'}</button>
+        </div>
+      </div>
+      <div class="card-detail" style="margin-top:6px;">${lastLine}</div>
+      ${previewBar}
+    </div>
+    ${promptCard}
+    ${proposalsCard}
+  `;
+}
+
 function renderAuditTab() {
+  const hasCleanupSuggestions = Boolean(
+    state.auditReport?.details?.tips?.length ||
+      (state.dreamStatus?.queue?.items || []).some((i) => !i.dismissed)
+  );
+  const cleanupBtnLabel = state.canSendMessage
+    ? '让知遥起草整理提案'
+    : state.dreamPromptOpen
+      ? '收起整理指令'
+      : '一键生成整理指令';
+
   const headerBar = `
     <div class="toolbar" style="justify-content:space-between;">
       <div class="meta-row">
@@ -1851,8 +2186,8 @@ function renderAuditTab() {
       </div>
       <div class="meta-row">
         ${
-          state.canSendMessage && state.auditReport?.details?.tips?.length
-            ? '<button type="button" class="btn btn-primary" data-action="ask-ai-cleanup">让 AI 帮我归并整理</button>'
+          hasCleanupSuggestions
+            ? `<button type="button" class="btn btn-primary" data-action="ask-ai-cleanup">${cleanupBtnLabel}</button>`
             : ''
         }
         <button type="button" class="btn" data-action="run-audit" ${state.auditLoading ? 'disabled' : ''}>${state.auditLoading ? '体检中...' : '立即体检'}</button>
@@ -2017,6 +2352,7 @@ function renderAuditTab() {
 
   return `
     ${headerBar}
+    ${renderMaintenanceAndDreamSection()}
     ${probesCard}
     <div class="card" style="margin-bottom:10px;">
       <div class="card-head">

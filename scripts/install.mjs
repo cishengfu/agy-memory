@@ -64,7 +64,7 @@ function collectInstallFiles() {
   if (fs.existsSync(checkedPath(REPO_ROOT, 'skills'))) visit('skills');
   if (fs.existsSync(checkedPath(REPO_ROOT, 'ui', 'dashboard.html'))) files.push('ui/dashboard.html');
   for (const name of ['hook-session-start', 'hook-pre-invocation', 'hook-stop', 'mcp-server',
-    'sync', 'backup', 'auto-backup', 'l3-backfill']) files.push('scripts/' + name + '.mjs');
+    'sync', 'backup', 'auto-backup', 'maintain', 'l3-backfill']) files.push('scripts/' + name + '.mjs');
   return files;
 }
 

@@ -9,8 +9,24 @@ import {
   readAllMemoriesWithStats, withFileLock,
 } from '../lib/store.mjs';
 import { checkedPath, ordinaryFile } from '../lib/fs-safe.mjs';
+import { detectSystemProxyEnv } from '../lib/cloud.mjs';
 import { redactText } from '../lib/redact.mjs';
 import { formatLocalISO } from '../lib/workspace.mjs';
+
+function hasExplicitGitProxy(dir, env) {
+  if (
+    env.HTTPS_PROXY || env.HTTP_PROXY || env.https_proxy || env.http_proxy ||
+    env.ALL_PROXY || env.all_proxy
+  ) {
+    return true;
+  }
+  const probe = spawnSync('git', ['-C', dir, 'config', '--get-regexp', '^http\\.(?:.*\\.)?proxy$'], {
+    encoding: 'utf8',
+    env,
+    timeout: 3000,
+  });
+  return probe.status === 0 && Boolean((probe.stdout || '').trim());
+}
 
 function runGit(dir, args) {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' };
@@ -20,6 +36,9 @@ function runGit(dir, args) {
     '-c', 'rebase.autoStash=false'];
   const options = { encoding: 'utf8', env };
   if (args[0] === 'fetch' || args[0] === 'push') {
+    if (!hasExplicitGitProxy(dir, env)) {
+      Object.assign(env, detectSystemProxyEnv(env));
+    }
     const configured = Number(env.AGY_MEMORY_GIT_NETWORK_TIMEOUT_MS);
     const timeout = Number.isSafeInteger(configured) && configured > 0 && configured <= 2147483647
       ? configured : 120000;

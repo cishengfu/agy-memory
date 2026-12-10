@@ -11,6 +11,7 @@
     "sync": "node scripts/sync.mjs",
     "backup": "node scripts/backup.mjs",
     "auto-backup": "node scripts/auto-backup.mjs",
+    "maintain": "node scripts/maintain.mjs",
     "l3:backfill": "node scripts/l3-backfill.mjs"
   },
   "devDependencies": {
