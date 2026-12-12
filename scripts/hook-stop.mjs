@@ -1,5 +1,4 @@
-import path from 'node:path';
-import { brainDirectory, isConversationId, transcriptFile } from '../lib/transcript.mjs';
+import { isConversationId, resolveSessionTranscript } from '../lib/transcript.mjs';
 import { ensureStore, getDataDir, upsertSession } from '../lib/store.mjs';
 import { syncTranscriptToL3 } from '../lib/l3.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
@@ -17,21 +16,21 @@ async function main() {
         workspacePaths: payload.workspacePaths,
         cwd: payload.cwd,
       });
-      const rawTranscriptPath =
-        (typeof payload.transcriptPath === 'string' && payload.transcriptPath.trim()) ||
-        path.join(brainDirectory(), payload.conversationId, '.system_generated', 'logs', 'transcript.jsonl');
-      const safeTranscriptPath = transcriptFile(
-        rawTranscriptPath,
-        undefined,
+      const safeTranscriptPath = resolveSessionTranscript(
+        payload.transcriptPath,
         payload.conversationId
       );
-      upsertSession(dataDir, {
-        conversationId: payload.conversationId,
-        workspace: ws.name,
-        workspacePath: ws.path,
-        transcriptPath: safeTranscriptPath,
-        lastUserInput: payload.lastUserInput || '',
-      });
+      try {
+        upsertSession(dataDir, {
+          conversationId: payload.conversationId,
+          workspace: ws.name,
+          workspacePath: ws.path,
+          transcriptPath: safeTranscriptPath,
+          lastUserInput: payload.lastUserInput || '',
+        });
+      } catch {
+        process.stderr.write('[agy-memory:Stop] 会话索引写入跳过\n');
+      }
       if (safeTranscriptPath) {
         try {
           syncTranscriptToL3(dataDir, {

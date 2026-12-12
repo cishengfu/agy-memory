@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ensureStore, getDataDir, getDeviceId, readLedgerConfig, withFileLock } from '../lib/store.mjs';
+import { ensureStore, getDataDir, getDeviceId, readGuestModeState, readLedgerConfig, withFileLock } from '../lib/store.mjs';
 
 import { redactText } from '../lib/redact.mjs';
 import { checkedPath, ordinaryFile } from '../lib/fs-safe.mjs';
@@ -93,6 +93,9 @@ export function checkBackupSource(dir) {
 
 export function backupLedger(opts = {}) {
   const dataDir = checkBackupSource(opts.dataDir || getDataDir());
+  if (readGuestModeState(dataDir).isGuest) {
+    throw new Error('检测到当前账本处于借机临时模式，已拒绝执行宿主机冷备份');
+  }
   const destDir = localPath(opts.dest);
   if (pathInside(dataDir, destDir)) throw new Error('请将备份写入账本目录外');
   const keep = Number(opts.keep) >= 1 ? Math.floor(Number(opts.keep)) : 14;

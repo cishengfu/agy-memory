@@ -97,7 +97,7 @@ const state = {
   fallbackTimer: null,
 };
 
-const app = new App({ name: 'agy-memory-dashboard', version: '0.8.1' }, {});
+const app = new App({ name: 'agy-memory-dashboard', version: '0.9.0' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')

@@ -799,6 +799,39 @@ test('compact & PreInvocation: 常规轮次零注入，命中 /compact、步数�
     });
     assert.equal(rMarker2.shouldReinject, false);
 
+    // 3b. 宿主传入同会话 transcript_full.jsonl 时，自动回退同会话 transcript.jsonl 并命中 transcript-marker
+    const transcriptFullFile = path.join(logs, 'transcript_full.jsonl');
+    fs.writeFileSync(transcriptFullFile, '{"type":"USER_INPUT","content":"full"}\n', 'utf8');
+    fs.appendFileSync(
+      transcriptFile,
+      JSON.stringify({
+        step_index: 105,
+        type: 'SYSTEM_MESSAGE',
+        content: 'The conversation has been compacted into a summary.',
+      }) + '\n',
+      'utf8'
+    );
+    const rFullMarker1 = evaluatePreInvocation(dir, {
+      conversationId: 'conv-c1',
+      invocationNum: 9,
+      initialNumSteps: 10,
+      lastUserInput: '继续处理',
+      transcriptPath: transcriptFullFile,
+      workspacePaths: ['C:\\work\\demo-app'],
+    });
+    assert.equal(rFullMarker1.shouldReinject, true);
+    assert.equal(rFullMarker1.reason, 'transcript-marker');
+
+    const rFullMarker2 = evaluatePreInvocation(dir, {
+      conversationId: 'conv-c1',
+      invocationNum: 10,
+      initialNumSteps: 11,
+      lastUserInput: '继续处理',
+      transcriptPath: transcriptFullFile,
+      workspacePaths: ['C:\\work\\demo-app'],
+    });
+    assert.equal(rFullMarker2.shouldReinject, false);
+
     // 4. 非法 JSON stdin 优雅兜底 {}
     const rBad = runHook('{bad-json');
     assert.equal(rBad.status, 0);

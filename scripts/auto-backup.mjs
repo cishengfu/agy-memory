@@ -7,10 +7,11 @@ import { redactFields, redactText } from '../lib/redact.mjs';
 import {
   deriveDefaultL3Remote,
   hasAnyL3Archives,
+  resolveL3PullBooks,
   syncBackupToRclone,
   syncL3ToRclone,
 } from '../lib/cloud.mjs';
-import { ensureStore, getDataDir, readLedgerConfig } from '../lib/store.mjs';
+import { ensureStore, getDataDir, readGuestModeState, readLedgerConfig } from '../lib/store.mjs';
 import { runMaintenance, shouldRunScheduledMaintenance } from '../lib/maintain.mjs';
 import { formatLocalISO } from '../lib/workspace.mjs';
 import { syncRepo } from './sync.mjs';
@@ -113,6 +114,8 @@ export function formatProgressLine(event, date = new Date()) {
  *   l3Remote?: string,
  *   l3Dir?: string,
  *   noL3Sync?: boolean,
+ *   l3PullBooks?: string[] | string,
+ *   noL3Pull?: boolean,
  *   rcloneBin?: string,
  *   cloudKeepFull?: number,
  *   cloudKeepSlim?: number,
@@ -147,6 +150,24 @@ export function runAutoBackup(opts = {}) {
       ...extra,
     });
   };
+
+  if (readGuestModeState(dataDir).isGuest) {
+    const reason = '检测到借机临时模式，已跳过宿主机自动备份、云端同步与维护';
+    report(1, 'guest-guard', 'skipped', reason);
+    return {
+      ok: true,
+      skipped: true,
+      reason,
+      dataDir,
+      dest,
+      sync: { attempted: false, ok: false, skipped: true },
+      backup: { skipped: true },
+      cloud: { attempted: false, ok: false, skipped: true },
+      l3Cloud: { attempted: false, ok: false, skipped: true },
+      maintain: { attempted: false, ok: false, skipped: true },
+      warnings: [reason],
+    };
+  }
 
   ensureStore(dataDir);
   const warnings = [];
@@ -281,6 +302,7 @@ export function runAutoBackup(opts = {}) {
 
   // [4/5] L3 原话归档云端增量同步
   const cfg = readLedgerConfig(dataDir);
+  const effectivePullBooks = resolveL3PullBooks(cfg, opts);
   const explicitL3Remote = String(opts.l3Remote || cfg.l3Remote || '').trim();
   let effectiveL3Remote = '';
   let l3SkipReason = '';
@@ -291,7 +313,7 @@ export function runAutoBackup(opts = {}) {
   } else if (explicitL3Remote) {
     effectiveL3Remote = explicitL3Remote;
   } else if (rcloneRemote) {
-    if (hasAnyL3Archives(dataDir, opts.l3Dir)) {
+    if (effectivePullBooks.length > 0 || hasAnyL3Archives(dataDir, opts.l3Dir)) {
       try {
         effectiveL3Remote = deriveDefaultL3Remote(rcloneRemote);
       } catch {
@@ -299,7 +321,7 @@ export function runAutoBackup(opts = {}) {
         l3SkipReason = '无法推导默认 L3 云端目录';
       }
     } else {
-      l3SkipReason = '本地暂无 L3 归档分片';
+      l3SkipReason = '本地暂无 L3 归档分片且未启用跨机拉取';
     }
   } else {
     l3SkipReason = '未配置云端远端';
@@ -314,6 +336,8 @@ export function runAutoBackup(opts = {}) {
         remote: effectiveL3Remote,
         dataDir,
         l3Dir: opts.l3Dir,
+        ...(opts.l3PullBooks !== undefined ? { l3PullBooks: opts.l3PullBooks } : {}),
+        ...(opts.noL3Pull ? { noL3Pull: true } : {}),
         rcloneBin: opts.rcloneBin,
         slimTotalBytes: opts.slimTotalBytes,
         slimFreeBytes: opts.slimFreeBytes,
@@ -335,23 +359,29 @@ export function runAutoBackup(opts = {}) {
       }
       l3CloudSummary = {
         attempted: true,
-        ok: true,
+        ok: Boolean(l3Res.ok),
         skipped: Boolean(l3Res.skipped),
         mode: l3Res.mode,
         remote: l3Res.remote,
         syncedBooks: l3Res.syncedBooks,
         skippedBooks: l3Res.skippedBooks,
+        pulledCount: l3Res.pulledCount || 0,
+        ...(l3Res.pullFailedCount > 0 ? { pullFailedCount: l3Res.pullFailedCount } : {}),
+        ...(Array.isArray(l3Res.pulledBooks) && l3Res.pulledBooks.length > 0
+          ? { pulledBooks: l3Res.pulledBooks }
+          : {}),
         ...(l3Res.reason ? { reason: l3Res.reason } : {}),
       };
       if (l3CloudSummary.skipped) {
         report(4, 'l3-sync', 'skipped', `L3 原话归档云端同步：已安全跳过（${l3Res.reason || '无须同步'}）`);
       } else {
         const syncedLabel = (l3Res.syncedBooks || []).join('+') || '无';
+        const pulledNote = l3Res.pulledCount > 0 ? `，拉取他机 ${l3Res.pulledCount} 片` : '';
         const skippedBooksNote =
           Array.isArray(l3Res.skippedBooks) && l3Res.skippedBooks.length > 0
             ? `，跳过 ${l3Res.skippedBooks.join('+')}`
             : '';
-        report(4, 'l3-sync', 'done', `L3 原话归档云端同步：完成（已同步 ${syncedLabel}${skippedBooksNote}）`);
+        report(4, 'l3-sync', 'done', `L3 原话归档云端同步：完成（已同步 ${syncedLabel}${pulledNote}${skippedBooksNote}）`);
       }
     } catch (error) {
       const msg = error?.code === 'L3_UPLOAD_WITHHELD' ? redactText(error.message)
@@ -477,6 +507,13 @@ export function parseCliArgs(argv) {
     else if (a === '--l3-remote' && argv[i + 1]) flags.l3Remote = argv[++i];
     else if (a === '--l3-dir' && argv[i + 1]) flags.l3Dir = argv[++i];
     else if (a === '--no-l3-sync') flags.noL3Sync = true;
+    else if (a === '--l3-pull-books' && i + 1 < argv.length) {
+      const rawBooks = String(argv[++i] || '').trim();
+      flags.l3PullBooks = rawBooks
+        ? rawBooks.split(',').map((s) => s.trim()).filter(Boolean)
+        : [];
+    }
+    else if (a === '--no-l3-pull') flags.noL3Pull = true;
     else if (a === '--rclone-bin' && argv[i + 1]) flags.rcloneBin = argv[++i];
     else if (a === '--cloud-keep-full' && argv[i + 1]) flags.cloudKeepFull = Number(argv[++i]);
     else if (a === '--cloud-keep-slim' && argv[i + 1]) flags.cloudKeepSlim = Number(argv[++i]);
@@ -521,7 +558,7 @@ if (isMain) {
         ? '已跳过(见告警)'
         : res.l3Cloud.skipped
           ? `安全跳过(${res.l3Cloud.reason})`
-          : `成功(${(res.l3Cloud.syncedBooks || []).join('+')})`;
+          : `成功(${(res.l3Cloud.syncedBooks || []).join('+')}${res.l3Cloud.pulledCount > 0 ? `, 拉取${res.l3Cloud.pulledCount}片` : ''})`;
     const maintLabel = !res.maintenance?.attempted
       ? `跳过(${res.maintenance?.reason || '未到期'})`
       : !res.maintenance.ok

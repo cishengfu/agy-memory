@@ -3,7 +3,7 @@
   <h1>哈基秘书 · AGY Memory</h1>
   <p>一个零依赖、KV-Cache 友好的 <strong>Google Antigravity</strong> 跨工作区轻量长期记忆插件</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.8.1-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.9.0-blue?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/deps-zero%20runtime-purple?style=flat-square" alt="zero-deps" />
@@ -35,6 +35,10 @@
 6. **首次会话轻量导览与按需家族教程（`haji-family-guide`）**：全新安装后的首次会话只附 3–4 行极简轻提示；日常零常驻占用，随时说出「哈基教程」或「什么时候用哪个插件」即可按本机实际已装成员按需展开速查导览。
 7. **L3 原话级双册归档与「原话档案」Tab（`v0.7.x`）**：`Stop` 钩子自动分离沉淀纯对话原话（`journal/`）与工具执行过程（`works/`），面板新增「原话档案」视图（含敏感字段脱敏与外置存储扩展位），支持按 `conversationId` 或日期区间流式溯源。
 8. **`v0.8.0` 三轻量安全与召回升级**：内置 Cookie / `Set-Cookie` 与常见高置信凭据同源脱敏、召回三道降噪闸门 + `0.35` 尾噪截断、以及防复活墓碑事件 + 5 维健康探针 + Windows 原子写重试。
+9. **`v0.9.0` 跨机双向 L3 云同步与借机零外流隔离**：
+   - **双向 L3 云端互通（先 Pull 后 Push）**：`syncL3ToRclone` 与 `scripts/auto-backup.mjs` 自动按 `deviceId` 拉取他机新增/增长分片（默认仅拉取 `journal/`，可在 `config.json` 配置 `l3PullBooks` 或 CLI 传 `--l3-pull-books` / `--no-l3-pull`），经字节数、MD5、合法 JSONL 与前缀一致校验后短持锁原子落盘，空仓新副机亦可首跑直拉主力机原话；
+   - **脱敏单次严格幂等 & `Stop` 钩子安全回退**：根治命令行 `--flag` 与 JSON 嵌套字符串二轮脱敏破坏引号/反引号问题，同时修复宿主传入非默认 `transcriptPath` 时 L3 归档静默跳过问题；
+   - **借机态 Fail-Closed 隔离**：自动识别 `.guest-mode.json` / `.agy-pocket-guest.lock` 拦截所有云端与本地外发备份，排除 `.guest-l3-cache/` 防止回流膨胀，并隔离借机前宿主已有旧会话。
 
 ## 环境要求
 

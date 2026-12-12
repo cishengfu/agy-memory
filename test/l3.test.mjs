@@ -1077,3 +1077,163 @@ test('hook-stop: stdin 省略 transcriptPath 时自动按 conversationId 兜底�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('hook-stop: 宿主传入 transcript_full.jsonl 或无效路径时回退校验标准 transcript.jsonl 并落盘 L3 双册', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hook-stop-full-'));
+  const dataDir = path.join(dir, 'memory');
+  const brainDir = path.join(dir, 'brain');
+  const convId = 'conv-hook-full-fallback-01';
+  const logsDir = path.join(brainDir, convId, '.system_generated', 'logs');
+  try {
+    ensureStore(dataDir);
+    fs.mkdirSync(logsDir, { recursive: true });
+    const compactPath = path.join(logsDir, 'transcript.jsonl');
+    const fullPath = path.join(logsDir, 'transcript_full.jsonl');
+    const rows = [
+      {
+        type: 'USER_INPUT',
+        step_index: 1,
+        created_at: '2026-12-08T09:00:00+08:00',
+        content: '宿主传入 transcript_full.jsonl 时也必须自动归档双册',
+      },
+      {
+        type: 'PLANNER_RESPONSE',
+        step_index: 2,
+        created_at: '2026-12-08T09:00:05+08:00',
+        tool_calls: [{ name: 'run_command', arguments: { CommandLine: 'git status' } }],
+      },
+    ];
+    const jsonl = rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
+    fs.writeFileSync(compactPath, jsonl, 'utf8');
+    fs.writeFileSync(fullPath, jsonl, 'utf8');
+
+    // 1. 宿主传入 transcript_full.jsonl（非 transcript.jsonl），应安全回退命中标准 transcript.jsonl
+    const resFull = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'hook-stop.mjs')], {
+      input: JSON.stringify({
+        conversationId: convId,
+        workspacePaths: [dir],
+        transcriptPath: fullPath,
+        lastUserInput: '宿主传入 transcript_full.jsonl 时也必须自动归档双册',
+      }),
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        AGY_MEMORY_HOME: dataDir,
+        AGY_MEMORY_BRAIN_DIR: brainDir,
+      },
+    });
+    assert.equal(resFull.status, 0, resFull.stderr);
+
+    const sessionsLines = fs
+      .readFileSync(path.join(dataDir, 'sessions.jsonl'), 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    const rec = sessionsLines.find((s) => s.conversationId === convId);
+    assert.ok(rec);
+    assert.equal(rec.transcriptPath.endsWith(`${convId}/.system_generated/logs/transcript.jsonl`), true);
+
+    const journalRes = queryL3Entries(dataDir, { book: 'journal', conversationId: convId });
+    assert.equal(journalRes.totalMatched, 1);
+    assert.match(journalRes.items[0].fullText, /自动归档双册/);
+
+    const worksRes = queryL3Entries(dataDir, { book: 'works', conversationId: convId });
+    assert.equal(worksRes.totalMatched, 1);
+    assert.match(worksRes.items[0].fullText, /run_command/);
+
+    // 2. 宿主传入不存在的越界路径时，也只回退到同会话标准 transcript.jsonl
+    const convId2 = 'conv-hook-invalid-fallback-02';
+    writeTranscript(brainDir, convId2, [
+      {
+        type: 'USER_INPUT',
+        step_index: 0,
+        created_at: '2026-12-08T10:00:00+08:00',
+        content: '无效路径回退验收',
+      },
+    ]);
+    const resInvalid = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'hook-stop.mjs')], {
+      input: JSON.stringify({
+        conversationId: convId2,
+        workspacePaths: [dir],
+        transcriptPath: path.join(dir, 'not-exist', 'other.jsonl'),
+        lastUserInput: '无效路径回退验收',
+      }),
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        AGY_MEMORY_HOME: dataDir,
+        AGY_MEMORY_BRAIN_DIR: brainDir,
+      },
+    });
+    assert.equal(resInvalid.status, 0, resInvalid.stderr);
+    const sessionsLines2 = fs
+      .readFileSync(path.join(dataDir, 'sessions.jsonl'), 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    const rec2 = sessionsLines2.find((s) => s.conversationId === convId2);
+    assert.ok(rec2);
+    assert.equal(rec2.transcriptPath.endsWith(`${convId2}/.system_generated/logs/transcript.jsonl`), true);
+    const journalRes2 = queryL3Entries(dataDir, { book: 'journal', conversationId: convId2 });
+    assert.equal(journalRes2.totalMatched, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Slice 2C: 借机态跳过宿主既有旧会话归档，损坏 sessions.jsonl 不阻断 Stop Hook L3 落盘', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-s2c-stop-'));
+  const dataDir = path.join(dir, 'memory');
+  const brainDir = path.join(dir, 'brain');
+  const convOld = 'conv-host-before-guest';
+  const convBroken = 'conv-broken-session-idx';
+  try {
+    ensureStore(dataDir);
+    const oldLogs = path.join(brainDir, convOld, '.system_generated', 'logs');
+    fs.mkdirSync(oldLogs, { recursive: true });
+    const oldTranscript = path.join(oldLogs, 'transcript.jsonl');
+    fs.writeFileSync(
+      oldTranscript,
+      JSON.stringify({ type: 'USER_INPUT', step_index: 1, created_at: '2026-12-12T10:00:00+08:00', content: 'host-old-secret' }) + '\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(dataDir, '.guest-mode.json'),
+      JSON.stringify({ guest: true, hostConversationIds: [convOld] }) + '\n',
+      'utf8'
+    );
+    const skipRes = syncTranscriptToL3(dataDir, {
+      conversationId: convOld,
+      transcriptPath: oldTranscript,
+      brainDir,
+    });
+    assert.equal(skipRes.skipped, true);
+    assert.equal(skipRes.journalAdded, 0);
+
+    // 移除借机标记后测试损坏 sessions.jsonl 下 hook-stop 仍可归档 L3
+    fs.unlinkSync(path.join(dataDir, '.guest-mode.json'));
+    fs.writeFileSync(path.join(dataDir, 'sessions.jsonl'), '{broken-json-line\n', 'utf8');
+    const brokenLogs = path.join(brainDir, convBroken, '.system_generated', 'logs');
+    fs.mkdirSync(brokenLogs, { recursive: true });
+    fs.writeFileSync(
+      path.join(brokenLogs, 'transcript.jsonl'),
+      JSON.stringify({ type: 'USER_INPUT', step_index: 1, created_at: '2026-12-12T11:00:00+08:00', content: 'survives-broken-sessions' }) + '\n',
+      'utf8'
+    );
+    const runRes = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'hook-stop.mjs')], {
+      input: JSON.stringify({
+        conversationId: convBroken,
+        workspacePaths: [dir],
+        lastUserInput: 'survives-broken-sessions',
+      }),
+      env: { ...process.env, AGY_MEMORY_HOME: dataDir, AGY_MEMORY_BRAIN_DIR: brainDir },
+      encoding: 'utf8',
+    });
+    assert.equal(runRes.status, 0);
+    const found = queryL3Entries(dataDir, { book: 'journal', conversationId: convBroken });
+    assert.equal(found.items.length, 1);
+    assert.equal(found.items[0].fullText, 'survives-broken-sessions');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
