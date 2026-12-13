@@ -25,13 +25,14 @@
 2. **`SessionStart` 极薄路标注入（默认 ≤ 4500 字符）**：新会话启动时只注入一次，采用 8 位短 ID 摘要、非当前工作区按单区 ≤ 2 条严格限流防刷屏；项目地图自适应单行路标（当前工作区置顶、超预算时动态收缩摘要并提示余量），跨区主题页仅注无结论路标（最多 8 条），避免截断并保护 KV-Cache 前缀缓存；每条跨区内容强标 `[本区]` / `[其他工作区]` / `来源` 防串台红线。内置零 Token 清醒梦提醒哨兵（平时 0 字符静默，仅在开场或 `/compact` 预算 ≥ 85%、子板块路标出现省略或超 14 天未体检时轻提示）。
 3. **`PreInvocation` 上下文压缩自动防失忆重注**：平时零注入，已实现 `/compact` 指令、步数回落与尾部压缩标记三路检测与防重复护栏（待真机 `/compact` 样本进一步校准，支持设置 `AGY_MEMORY_DEBUG=1` 记录 `~/.agy-memory/debug.log` 观测日志）。
 4. **`Stop` 毫秒级会话索引**：每轮结束同步更新元数据索引，零上下文占用。
-5. **分级懒加载本地 Stdio MCP 工具 + 原生 MCP App 可视化面板**（仅 `memory_remember` / `memory_recall` 保持 Eager，其余 4 个低频工具设为 Lazy 按需加载大幅降低常驻 Token）：
-   - `memory_remember`：写入 `memory` / `project` / `preference`（支持 `supersedes`）；
+5. **分级懒加载本地 Stdio MCP 工具 + 原生 MCP App 可视化面板**（仅 `memory_remember` / `memory_recall` 保持 Eager，其余 5 个低频工具设为 Lazy 按需加载大幅降低常驻 Token）：
+   - `memory_remember`：写入 `memory` / `project` / `preference`（支持 `supersedes` 与标签自动小写归一化）；
    - `memory_recall`：按关键词（支持中文无空格 2-gram 重叠与轻量 **IDF 权重排序**）、工作区或 `conversationId` 检索记忆，支持跨区主题页检索与 **1 跳 `[[双链]]` 自动展开**，并可拉取历史会话原话证据；
    - `memory_forget`：标记「别再提」或恢复遗忘（多命中时返回候选列表防止误删）；
-   - `memory_topic`：管理跨区主题页（`read` / `write` / `list`，`replace` 前自动留单份 `.bak`，引导附来源标注、原话摘录与认知演变史）；
-   - `memory_audit`：零 LLM 确定性「清醒梦」体检（严格只读），检查预算截断风险、陈旧项目、高相似重复候选、`supersedes` 链及主题断链/孤儿页/别名冲突；
-   - `memory_dashboard`：内置原生 **MCP App** 可视化记忆面板（支持 `aux_pane` 与 `global` 入口，内置 **2D Canvas `[[双链]]` 星图**、**录屏隐私遮罩**、**Markdown 预览导入**与一键清醒梦体检；`memory_ui_*` 工具均声明 `visibility: ["app"]`，对模型上下文零占用）。
+   - `memory_topic`：管理跨区主题页（`read` / `write` / `list`，`replace` 前自动留 `.bak`，引导附来源标注、原话摘录与认知演变史）；
+   - `memory_audit`：零 LLM 确定性「清醒梦」体检（默认严格只读零写盘，显式 `recordAudit: true` 时同步刷新体检时间与待办队列），检查预算截断风险、陈旧项目、高相似重复候选、`supersedes` 链、标签分裂及主题断链/孤儿页/别名冲突；
+   - `memory_dream`：双层「清醒梦」优化与定期保洁引擎（支持零 LLM 机械保洁含 L3 `works/` 超 7 天无损 `.gz` 压缩、语义提案草稿、强制快照落盘与一键回滚）；
+   - `memory_dashboard`：内置原生 **MCP App** 可视化记忆面板（零依赖轻量 `postMessage` 桥接，支持 `aux_pane` 与 `global` 入口，内置 **2D Canvas `[[双链]]` 星图**、**录屏隐私遮罩**、**Markdown 预览导入**与一键清醒梦体检；`memory_ui_*` 工具均声明 `visibility: ["app"]`，对模型上下文零占用）。
 6. **首次会话轻量导览与按需家族教程（`haji-family-guide`）**：全新安装后的首次会话只附 3–4 行极简轻提示；日常零常驻占用，随时说出「哈基教程」或「什么时候用哪个插件」即可按本机实际已装成员按需展开速查导览。
 7. **L3 原话级双册归档与「原话档案」Tab（`v0.7.x`）**：`Stop` 钩子自动分离沉淀纯对话原话（`journal/`）与工具执行过程（`works/`），面板新增「原话档案」视图（含敏感字段脱敏与外置存储扩展位），支持按 `conversationId` 或日期区间流式溯源。
 8. **`v0.8.0` 三轻量安全与召回升级**：内置 Cookie / `Set-Cookie` 与常见高置信凭据同源脱敏、召回三道降噪闸门 + `0.35` 尾噪截断、以及防复活墓碑事件 + 5 维健康探针 + Windows 原子写重试。

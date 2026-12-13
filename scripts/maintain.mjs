@@ -57,6 +57,7 @@ if (isMain) {
       const modeLabel = s.dryRun ? '只读预览' : '执行完成';
       console.log(
         `清醒梦机械保洁(${modeLabel})：清理 .bak ${s.removedBakCount} 个｜.tmp ${s.removedTmpCount} 个｜` +
+          `压缩 L3 works ${s.compressedWorksCount || 0} 片｜` +
           `轮转日志 ${s.rotatedLogCount} 个｜隔离会话坏行 ${s.quarantinedSessionBadLines} 条｜` +
           `修剪过期会话守卫 ${s.prunedConvGuards} 条｜释放 ${formatBytes(s.reclaimedBytes)}｜` +
           `语义待办 ${s.dreamQueueActive}/${s.dreamQueueTotal} 项`

@@ -18,6 +18,9 @@
         "memory_audit": {
           "eager": false
         },
+        "memory_dream": {
+          "eager": false
+        },
         "memory_topic": {
           "eager": false
         },

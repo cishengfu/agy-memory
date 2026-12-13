@@ -2,7 +2,7 @@ import {
   App,
   applyDocumentTheme,
   applyHostStyleVariables,
-} from '@modelcontextprotocol/ext-apps';
+} from './mcp-app-bridge.js';
 
 const TABS = [
   { id: 'memories', label: '记忆流' },

@@ -1,5 +1,5 @@
 import { isConversationId, resolveSessionTranscript } from '../lib/transcript.mjs';
-import { ensureStore, getDataDir, upsertSession } from '../lib/store.mjs';
+import { ensureStore, getDataDir, isNoiseSubagentSession, upsertSession } from '../lib/store.mjs';
 import { syncTranscriptToL3 } from '../lib/l3.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
 import { finishHook, readHookStdin } from '../lib/hook-io.mjs';
@@ -20,16 +20,22 @@ async function main() {
         payload.transcriptPath,
         payload.conversationId
       );
-      try {
-        upsertSession(dataDir, {
-          conversationId: payload.conversationId,
-          workspace: ws.name,
-          workspacePath: ws.path,
-          transcriptPath: safeTranscriptPath,
-          lastUserInput: payload.lastUserInput || '',
-        });
-      } catch {
-        process.stderr.write('[agy-memory:Stop] 会话索引写入跳过\n');
+      const isNoiseSubagent = isNoiseSubagentSession({
+        lastUserInput: payload.lastUserInput || '',
+        transcriptPath: safeTranscriptPath,
+      });
+      if (!isNoiseSubagent) {
+        try {
+          upsertSession(dataDir, {
+            conversationId: payload.conversationId,
+            workspace: ws.name,
+            workspacePath: ws.path,
+            transcriptPath: safeTranscriptPath,
+            lastUserInput: payload.lastUserInput || '',
+          });
+        } catch {
+          process.stderr.write('[agy-memory:Stop] 会话索引写入跳过\n');
+        }
       }
       if (safeTranscriptPath) {
         try {

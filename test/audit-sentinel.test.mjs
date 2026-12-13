@@ -145,11 +145,28 @@ test('auditMemories 保持严格只读，而 MCP memory_audit 与 SessionStart H
   const out1 = JSON.parse(hookOverdue.stdout).injectSteps[0].systemMessage.systemMessage;
   assert.match(out1, /\[清醒梦哨兵\]/);
 
-  // 通过真实 MCP server 调用 memory_audit 后应更新 lastAuditAt
+  // 1. 默认调用 memory_audit 必须严格只读零写盘（不改写 state.json 与 dream-queue.json）
   const mcpScript = path.join(REPO_ROOT, 'scripts', 'mcp-server.mjs');
-  const reqs = [
+  const queuePath = path.join(dir, 'dream-queue.json');
+  const stateBeforeMcp = fs.readFileSync(statePath, 'utf8');
+  const reqReadOnly = [
     JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } }),
     JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_audit', arguments: {} } }),
+  ].join('\n') + '\n';
+  const mcpRoRun = spawnSync(process.execPath, [mcpScript], {
+    input: reqReadOnly,
+    encoding: 'utf8',
+    timeout: 6000,
+    env,
+  });
+  assert.equal(mcpRoRun.status, 0, mcpRoRun.stderr);
+  assert.equal(fs.readFileSync(statePath, 'utf8'), stateBeforeMcp, '默认 memory_audit 不得改写 state.json');
+  assert.equal(fs.existsSync(queuePath), false, '默认 memory_audit 不得创建或改写 dream-queue.json');
+
+  // 2. 显式传入 recordAudit: true 后应更新 lastAuditAt 并刷新待办队列
+  const reqs = [
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_audit', arguments: { recordAudit: true } } }),
   ].join('\n') + '\n';
   const mcpRun = spawnSync(process.execPath, [mcpScript], {
     input: reqs,
@@ -158,7 +175,9 @@ test('auditMemories 保持严格只读，而 MCP memory_audit 与 SessionStart H
     env,
   });
   assert.equal(mcpRun.status, 0, mcpRun.stderr);
+  assert.notEqual(fs.readFileSync(statePath, 'utf8'), stateBeforeMcp);
   assert.ok(readState(dir).lastAuditAt);
+  assert.equal(fs.existsSync(queuePath), true);
 
   // 再次运行 SessionStart 应恢复静默
   const hookClean = spawnSync(process.execPath, [hookScript], {

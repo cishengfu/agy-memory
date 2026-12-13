@@ -199,7 +199,7 @@ const TOOLS = [
   {
     name: 'memory_audit',
     description:
-      '对跨工作区记忆账本执行零 LLM 确定性体检（严格只读）：检查账本总量与坏行、开场注入预算与截断风险、长期未更新的项目地图、高相似重复记忆候选，以及超长或异常的 supersedes 链，生成「清醒梦」整理建议清单。',
+      '对跨工作区记忆账本执行零 LLM 确定性体检（默认严格只读，不改写 state.json 与 dream-queue.json；显式传 recordAudit=true 时同步记录体检时间并刷新待办队列）：检查账本总量与坏行、开场注入预算与截断风险、长期未更新的项目地图、高相似重复记忆候选、标签大小写分裂，以及超长或异常的 supersedes 链。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -214,6 +214,10 @@ const TOOLS = [
         maxChainLength: {
           type: 'integer',
           description: 'supersedes 更正链深度告警阈值，默认 5。',
+        },
+        recordAudit: {
+          type: 'boolean',
+          description: '默认 false（真只读零写盘）；设为 true 时同步更新 state.json.lastAuditAt 与 dream-queue.json。',
         },
       },
     },
@@ -728,11 +732,13 @@ function handleToolCall(name, args = {}) {
       staleDays: args.staleDays,
       maxChainLength: args.maxChainLength,
     });
-    try {
-      markAuditCompleted(dataDir);
-      syncDreamQueueFromAudit(dataDir, report);
-    } catch {
-      // 记录体检时间或待办队列失败不影响返回体检报告
+    if (args.recordAudit === true) {
+      try {
+        markAuditCompleted(dataDir);
+        syncDreamQueueFromAudit(dataDir, report);
+      } catch {
+        // 记录体检时间或待办队列失败不影响返回体检报告
+      }
     }
     return textResult(report.markdown);
   }
@@ -751,7 +757,7 @@ function handleToolCall(name, args = {}) {
       const modeLabel = s.dryRun ? '只读预演' : '执行完成';
       const lines = [
         `### 清醒梦零 LLM 机械保洁（${modeLabel}）`,
-        `- 超期备份 (.bak)：${s.removedBakCount} 个｜残留临时 (.tmp)：${s.removedTmpCount} 个`,
+        `- 超期备份 (.bak)：${s.removedBakCount} 个｜残留临时 (.tmp)：${s.removedTmpCount} 个｜L3 works 压缩：${s.compressedWorksCount || 0} 片`,
         `- 日志轮转：${s.rotatedLogCount} 个｜隔离坏会话行：${s.quarantinedSessionBadLines} 条｜修剪过期会话守卫：${s.prunedConvGuards} 条`,
         `- 预计/已释放空间：${s.reclaimedBytes} 字节｜体检总评：${s.overallHealth}｜语义待办：${s.dreamQueueActive}/${s.dreamQueueTotal} 项`,
       ];
