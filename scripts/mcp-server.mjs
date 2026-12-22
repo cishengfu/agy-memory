@@ -34,6 +34,15 @@ import {
 } from '../lib/maintain.mjs';
 import { buildDashboardSnapshot } from '../lib/dashboard.mjs';
 import { commitImportData, parseImportMarkdown } from '../lib/import.mjs';
+import { clipSafe } from '../lib/text.mjs';
+import { isConversationId } from '../lib/transcript.mjs';
+import {
+  clearSessionPrivacy,
+  getSessionPrivacy,
+  isEnvIncognito,
+  listSessionPrivacy,
+  setSessionPrivacy,
+} from '../lib/session-privacy.mjs';
 import { listTopics, readTopic, writeTopic } from '../lib/topics.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
 
@@ -47,9 +56,9 @@ const DEFAULT_DASHBOARD_HTML_PATH = path.resolve(
 const PKG_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-    return pkg.version || '0.4.0';
+    return pkg.version || '0.10.0';
   } catch {
-    return '0.4.0';
+    return '0.10.0';
   }
 })();
 
@@ -114,6 +123,11 @@ const TOOLS = [
         supersedes: {
           type: 'string',
           description: '可选旧记忆 ID（支持唯一前缀），用于声明本条替代/更正旧认识。',
+        },
+        sourceConversationId: {
+          type: 'string',
+          description:
+            '可选来源会话 ID（有效会话标识/UUID），用于将该记忆 1:1 锚跳到 L3 原话双册（journal/ 与 works/）；必须由调用方按当前会话显式传入。',
         },
       },
       required: ['summary'],
@@ -193,6 +207,17 @@ const TOOLS = [
           type: 'boolean',
           description: '设为 true 可恢复此前已遗忘的条目。',
         },
+        cascadeSuperseded: {
+          type: 'boolean',
+          description:
+            '仅 undo=false 时有效：设为 true 可连带软隐藏其更正链上失去保护的旧替代记录（防“剥洋葱”式旧记录重浮）；分叉仍被其他活跃条目保护的旧记录绝不误伤。',
+        },
+        excludeIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            '仅 cascadeSuperseded=true 时有效：手动保底不连带隐藏的旧记录 ID 数组（支持唯一前缀）；保底记录重浮后将继续遮盖其更旧前驱。',
+        },
       },
     },
   },
@@ -242,7 +267,7 @@ const TOOLS = [
           type: 'array',
           items: { type: 'object' },
           description:
-            '仅 action=propose 时有效：结构化提案数组，每项含 kind（sink_project_detail | merge_memory | trim_summary | forget_memory | update_project | fix_topic）、reason、queueItemId（可选）与 payload。',
+            '仅 action=propose 时有效：结构化提案数组，每项含 kind（sink_project_detail | merge_memory | trim_summary | forget_memory | update_project | fix_topic）、reason、queueItemId（可选）与 payload（forget_memory 可选附带 cascadeSuperseded 与 excludeIds）。',
         },
         proposalIds: {
           type: 'array',
@@ -304,6 +329,42 @@ const TOOLS = [
         pin: {
           type: 'boolean',
           description: '是否置顶到开场主题路标。',
+        },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'memory_privacy',
+    description:
+      '管理单会话级无痕/隐私开关（本机 session-privacy.json，30 天自动过期，绝不跨机同步）：支持 status（查看指定会话开关状态）、set（设置 incognito/skipInject/skipArchive 与备注）、clear（解除单会话无痕）与 list（列出全部活跃无痕会话）。status/set/clear 必须显式传入 conversationId。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'set', 'clear', 'list'],
+          description: '操作类型：status / set / clear / list。',
+        },
+        conversationId: {
+          type: 'string',
+          description: '目标会话 ID（status / set / clear 必填，须显式传入，不隐式推断）。',
+        },
+        incognito: {
+          type: 'boolean',
+          description: '仅 set 可选：设为 true 同时开启 skipInject 与 skipArchive；设为 false 同时关闭（显式 skipInject/skipArchive 优先级更高）。',
+        },
+        skipInject: {
+          type: 'boolean',
+          description: '仅 set 可选：是否在 SessionStart / PreInvocation 跳过记忆注入。',
+        },
+        skipArchive: {
+          type: 'boolean',
+          description: '仅 set 可选：是否在 Stop Hook 跳过会话索引与 L3 原话归档。',
+        },
+        note: {
+          type: 'string',
+          description: '仅 set 可选：本机隐私备注（会执行凭据拦截，绝不写入敏感密钥）。',
         },
       },
       required: ['action'],
@@ -372,6 +433,11 @@ const TOOLS = [
         id: { type: 'string' },
         reason: { type: 'string' },
         undo: { type: 'boolean' },
+        cascadeSuperseded: { type: 'boolean' },
+        excludeIds: {
+          type: 'array',
+          items: { type: 'string' },
+        },
       },
       required: ['id'],
     },
@@ -551,6 +617,22 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: 'memory_ui_privacy_clear',
+    description: '（仅面板调用）一键解除指定会话的无痕/隐私开关并返回最新列表。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversationId: { type: 'string' },
+      },
+      required: ['conversationId'],
+    },
+    _meta: {
+      ui: {
+        visibility: ['app'],
+      },
+    },
+  },
 ];
 
 /**
@@ -626,6 +708,10 @@ function handleToolCall(name, args = {}) {
   } else if ((name === 'memory_forget' || name === 'memory_ui_forget') &&
       typeof args.reason === 'string' && args.reason !== redactText(args.reason)) {
     return textResult('写入内容含可识别的凭据，请移除后重试', true);
+  } else if (name === 'memory_privacy' &&
+      ((typeof args.note === 'string' && args.note !== redactText(args.note)) ||
+        (typeof args.conversationId === 'string' && args.conversationId !== redactText(args.conversationId)))) {
+    return textResult('写入内容含可识别的凭据，请移除后重试', true);
   }
   const dataDir = getDataDir();
   ensureStore(dataDir);
@@ -670,10 +756,12 @@ function handleToolCall(name, args = {}) {
         detail: args.detail,
         tags: args.tags,
         supersedes: args.supersedes,
+        sourceConversationId: args.sourceConversationId,
       });
       const supText = res.record.supersedes ? `（已替代旧条目 ${res.record.supersedes}）` : '';
+      const srcText = res.record.sourceConversationId ? `（已关联来源会话：${res.record.sourceConversationId}）` : '';
       return textResult(
-        `已记入跨工作区记忆 ${res.record.id} [${res.record.workspace}][${res.record.category}]：${res.record.summary}${supText}`
+        `已记入跨工作区记忆 ${res.record.id} [${res.record.workspace}][${res.record.category}]：${res.record.summary}${supText}${srcText}`
       );
     }
 
@@ -707,6 +795,8 @@ function handleToolCall(name, args = {}) {
       query: args.query,
       reason: args.reason,
       undo: args.undo,
+      cascadeSuperseded: args.cascadeSuperseded,
+      excludeIds: args.excludeIds,
     });
     if (res.notFound) {
       return textResult('未找到匹配的记忆条目，未做任何修改。');
@@ -723,7 +813,29 @@ function handleToolCall(name, args = {}) {
     if (res.undo) {
       return textResult(`已恢复记忆 ${res.record.id} [${res.record.workspace}]：${res.record.summary}`);
     }
-    return textResult(`已将记忆标为「别再提」(${res.record.id})：${res.record.summary}`);
+    const parts = [`已将记忆标为「别再提」(${res.record.id})：${res.record.summary}`];
+    if (Array.isArray(res.cascadedIds) && res.cascadedIds.length > 0) {
+      parts.push(`（已连带隐藏整条更正链旧版本 ${res.cascadedIds.length} 条：${res.cascadedIds.join(', ')}）`);
+    }
+    if (Array.isArray(res.skippedExcludedIds) && res.skippedExcludedIds.length > 0) {
+      parts.push(`（已按 excludeIds 保底保留 ${res.skippedExcludedIds.length} 条：${res.skippedExcludedIds.join(', ')}）`);
+    }
+    if (Array.isArray(res.resurfacedSuperseded) && res.resurfacedSuperseded.length > 0) {
+      const preview = res.resurfacedSuperseded
+        .slice(0, 5)
+        .map((item) => `- ${item.id} [${item.workspace || 'global'}] ${clipSafe(item.summary || '', 60)}`)
+        .join('\n');
+      const more =
+        res.resurfacedSuperseded.length > 5
+          ? `\n（其余 ${res.resurfacedSuperseded.length - 5} 条省略）`
+          : '';
+      parts.push(
+        `⚠️ 隐藏本条后将有 ${res.resurfacedSuperseded.length} 条旧替代记录重新浮回活跃列表：\n` +
+          `${preview}${more}\n` +
+          '提示：如需一并隐藏整条更正链旧版本，可传 cascadeSuperseded: true（或用 excludeIds 保底某条）。'
+      );
+    }
+    return textResult(parts.join('\n'));
   }
 
   if (name === 'memory_audit') {
@@ -791,7 +903,13 @@ function handleToolCall(name, args = {}) {
         }
         const lines = [
           `清醒梦提案落盘完成（回滚快照：\`${res.snapshotId}\`）：成功 **${res.applied.length}** 条，失败 **${res.failed.length}** 条。`,
-          ...res.applied.map((a) => `- ✅ \`${a.id}\` ${a.title}`),
+          ...res.applied.map((a) => {
+            const extra =
+              a.kind === 'forget_memory' && Number(a.result?.cascadedCount) > 0
+                ? `（实际连带隐藏 ${a.result.cascadedCount} 条旧版本）`
+                : '';
+            return `- ✅ \`${a.id}\` ${a.title}${extra}`;
+          }),
           ...res.failed.map((f) => `- ⚠️ \`${f.id}\` ${f.error}`),
           '',
           `如不满意，随时可调用 \`memory_dream(action="rollback", snapshotId="${res.snapshotId}")\` 一键恢复。`,
@@ -896,6 +1014,85 @@ function handleToolCall(name, args = {}) {
     return textResult(`不支持的 action：${action}`, true);
   }
 
+  if (name === 'memory_privacy') {
+    const action = String(args.action || '').trim();
+    if (action === 'list') {
+      const items = listSessionPrivacy(dataDir);
+      const envOn = isEnvIncognito();
+      const lines = [
+        `### 单会话无痕/隐私开关（环境变量全局无痕：${envOn ? '开启 (AGY_MEMORY_INCOGNITO)' : '关闭'}）`,
+      ];
+      if (items.length === 0) {
+        lines.push('- 当前没有活跃的单会话无痕记录。');
+      } else {
+        for (const it of items) {
+          const modeLabel = it.incognito
+            ? '完全无痕（禁注入+禁归档）'
+            : it.skipInject
+              ? '仅禁注入'
+              : '仅禁归档';
+          const notePart = it.note ? `｜备注：${it.note}` : '';
+          lines.push(`- \`${it.conversationId}\`：${modeLabel}（更新：${it.updatedAt}${notePart}）`);
+        }
+      }
+      return textResult(lines.join('\n'));
+    }
+
+    const convId = typeof args.conversationId === 'string' ? args.conversationId.trim() : '';
+    if (!convId) {
+      return textResult(`${action} 操作必须显式传入 conversationId`, true);
+    }
+    if (convId.length > 128 || !isConversationId(convId)) {
+      return textResult('conversationId 格式无效，需为有效会话标识', true);
+    }
+
+    if (action === 'status') {
+      const st = getSessionPrivacy(dataDir, convId);
+      const srcLabel =
+        st.source === 'env'
+          ? '环境变量全局覆盖 (AGY_MEMORY_INCOGNITO)'
+          : st.source === 'session'
+            ? '单会话开关 (session-privacy.json)'
+            : '默认（未开启）';
+      const extra = [];
+      if (st.updatedAt) extra.push(`更新：${st.updatedAt}`);
+      if (st.note) extra.push(`备注：${st.note}`);
+      return textResult(
+        `会话 \`${convId}\` 隐私状态：incognito=${st.incognito}｜skipInject=${st.skipInject}｜skipArchive=${st.skipArchive}｜来源：${srcLabel}` +
+          (extra.length ? `（${extra.join('｜')}）` : '')
+      );
+    }
+
+    if (action === 'set') {
+      const res = setSessionPrivacy(dataDir, {
+        conversationId: convId,
+        ...(typeof args.incognito === 'boolean' ? { incognito: args.incognito } : {}),
+        ...(typeof args.skipInject === 'boolean' ? { skipInject: args.skipInject } : {}),
+        ...(typeof args.skipArchive === 'boolean' ? { skipArchive: args.skipArchive } : {}),
+        ...(Object.hasOwn(args, 'note') ? { note: args.note } : {}),
+      });
+      const envHint = isEnvIncognito() ? '（提示：当前进程环境变量 AGY_MEMORY_INCOGNITO 已开启，实际生效为全局无痕）' : '';
+      if (res.removed) {
+        return textResult(`已关闭并移除会话 \`${res.conversationId}\` 的无痕开关记录。${envHint}`);
+      }
+      const notePart = res.note ? `｜备注：${res.note}` : '';
+      return textResult(
+        `已更新会话 \`${res.conversationId}\` 隐私开关：incognito=${res.incognito}｜skipInject=${res.skipInject}｜skipArchive=${res.skipArchive}${notePart}${envHint}`
+      );
+    }
+
+    if (action === 'clear') {
+      const res = clearSessionPrivacy(dataDir, convId);
+      return textResult(
+        res.existed
+          ? `已解除会话 \`${res.conversationId}\` 的无痕/隐私开关。`
+          : `会话 \`${res.conversationId}\` 当前未开启无痕开关，无需清除。`
+      );
+    }
+
+    return textResult(`不支持的 action：${action}`, true);
+  }
+
   if (name === 'memory_dashboard') {
     const snap = buildDashboardSnapshot(dataDir, {
       workspace: args.workspace,
@@ -936,6 +1133,8 @@ function handleToolCall(name, args = {}) {
       id: args.id,
       reason: args.reason,
       undo: Boolean(args.undo),
+      cascadeSuperseded: Boolean(args.cascadeSuperseded),
+      excludeIds: args.excludeIds,
     });
     return appResult(JSON.stringify(res), res);
   }
@@ -1096,6 +1295,16 @@ function handleToolCall(name, args = {}) {
     }
   }
 
+  if (name === 'memory_ui_privacy_clear') {
+    const res = clearSessionPrivacy(dataDir, args.conversationId);
+    const payload = {
+      ...res,
+      privacySessions: listSessionPrivacy(dataDir),
+      envIncognito: isEnvIncognito(),
+    };
+    return appResult(JSON.stringify(payload), payload);
+  }
+
   return textResult(`未知工具：${name}`, true);
 }
 
@@ -1103,6 +1312,8 @@ function handleToolCall(name, args = {}) {
 const PUBLIC_TOOL_ERRORS = new Set([
   '未找到要替代的旧记忆 ID',
   '前缀命中多条旧记忆，请提供完整 ID',
+  'excludeIds 前缀命中多条记忆，请提供完整 ID',
+  'sourceConversationId 格式无效，需为有效会话 UUID',
   '不同历史记录共用同一完整 ID，请先核对原始分片',
   '请提供要处理的记忆 id 或 query 关键词',
   '记忆摘要 summary 不能为空',
@@ -1124,6 +1335,11 @@ const PUBLIC_TOOL_ERRORS = new Set([
   '导入 Markdown 超过 256KB 上限，请分批导入',
   '导入条目数量超过单次 100 条上限，请分批导入',
   '没有可导入的有效条目（请先移除含凭据内容或补充正文）',
+  'conversationId 格式无效，需为有效会话标识',
+  '会话标识含可识别凭据，请先移除',
+  'note 必须为字符串',
+  '隐私备注 note 含可识别凭据，请移除后重试',
+  '写入内容含可识别凭据，请先移除',
 ]);
 
 /**

@@ -1,6 +1,6 @@
 # 哈基秘书 · AGY Memory 详细指南（原理、对照与大白话翻译）
 
-> 本文档面向所有 Google Antigravity 用户，系统介绍 **`agy-memory`**（v0.9.0）解决了什么问题、内部如何工作、**装上与没装究竟有什么区别**，以及 L3 原话双册归档、跨机双向云同步、安全脱敏、三闸门降噪召回与多设备冷备份机制。
+> 本文档面向所有 Google Antigravity 用户，系统介绍 **`agy-memory`**（v0.10.0）解决了什么问题、内部如何工作、**装上与没装究竟有什么区别**，以及原话溯源关联、更正链防“剥洋葱”、单会话无痕开关、分叉头节点追踪、L3 原话双册归档与跨机双向云同步机制。
 
 ---
 
@@ -47,7 +47,7 @@
   - `memories/<deviceId>.jsonl`：按设备唯一 ID（如 `d-xxxxxxxx`）分片追加记录记忆事件，连「遗忘 / 恢复」也以追加式墓碑事件（tombstone）写入，同时兼容读取早期的单文件 `memories.jsonl`；
   - `topics/*.md`：跨工作区常青主题页，支持 Frontmatter 元信息（`aliases`、`workspaces`、`pin`）和 `[[双链]]`；
   - `journal/` & `works/`（L3 原话双册，不进 Git 同步仓防膨胀）：分别只读归档纯对话原话与工具执行过程，配合同源凭据脱敏与外置存储挂载指示位；
-  - `.gitignore` 自动隔离的本机专属文件：`device.json`（本机设备指纹）、`sessions.jsonl`（本机历史会话索引）、`state.json`（首次轻导览与压缩护栏状态）、`backup.log`（自动备份日志）。
+  - `.gitignore` 自动隔离的本机专属文件：`device.json`（本机设备指纹）、`sessions.jsonl`（本机历史会话索引）、`session-privacy.json`（单会话无痕开关，30 天自动过期，绝不跨机同步）、`state.json`（首次轻导览与压缩护栏状态）、`backup.log`（自动备份日志）。
 
 > **大白话翻译**：  
 > 软件程序和你的私人笔记分住两栋楼，更新软件绝对不会误删笔记。更妙的是，每台电脑都在自己的“专属分卷本”里追加新记录和删除标记——就像两台电脑各写各的纸页、再汇总到同一个文件夹，Git 同步时几乎不会撞车打架。
@@ -76,23 +76,25 @@
 
 ---
 
-### 3. 六个 Eager 工具 + 四个仅面板可见工具
+### 3. 2 个 Eager + 6 个 Lazy 工具 + 仅面板可见工具
 
-[scripts/mcp-server.mjs](../scripts/mcp-server.mjs) 提供 6 个核心 MCP 工具：
+[scripts/mcp-server.mjs](../scripts/mcp-server.mjs) 采用分级懒加载（仅高频的 `memory_remember` / `memory_recall` 设为 Eager，其余 6 个按需加载），提供 8 个公开 MCP 工具：
 
-| 工具名 | 作用 | 大白话翻译 |
-| :--- | :--- | :--- |
-| `memory_remember` | 写入 `memory` / `project` / `preference`，支持传 `supersedes` 替代旧记忆 | “记住这条经验 / 更新项目进度 / 改用新结论替代老办法” |
-| `memory_recall` | 按关键词（支持中文无空格 2-gram 匹配）、工作区或 `conversationId` 检索，支持主题 **1 跳 `[[双链]]` 自动展开**与原话抽证 | “帮我搜一下之前怎么解决的 / 把相关专题也顺便带出来 / 调出那天原话” |
-| `memory_forget` | 写入追加式墓碑软隐藏记忆（支持 `undo: true` 恢复）；模糊匹配多条时先列候选防误删 | “这条过时了别再提了（后悔了还能一键恢复）” |
-| `memory_topic` | 创建、读取或列出 `topics/*.md` 跨区主题页（覆盖前自动留 `.bak`） | “把几个项目通用的避坑整理成一张带双链的百科卡片” |
-| `memory_audit` | 零 LLM 确定性「清醒梦」体检：预算超限风险、陈旧项目、重复候选、超长 `supersedes` 链、断链/孤儿页/别名冲突 | “帮我的记忆库做一次全身体检，看看哪里重复、哪里链接断了” |
-| `memory_dashboard` | 打开单文件自包含原生 **MCP App** 面板（`ui/dashboard.html`，跟随宿主明暗主题） | “把记忆档案柜图形面板打开给我点着看” |
+| 工具名 | 加载档位 | 作用 | 大白话翻译 |
+| :--- | :--- | :--- | :--- |
+| `memory_remember` | Eager | 写入 `memory` / `project` / `preference`，支持传 `supersedes` 替代旧记忆与 `sourceConversationId` 绑定原话来源 | “记住这条经验（顺便记下来源会话） / 更新项目进度 / 用新结论替代老办法” |
+| `memory_recall` | Eager | 按关键词（支持中文无空格 2-gram 匹配）、工作区或 `conversationId` 检索，支持主题 **1 跳 `[[双链]]` 自动展开**、原话抽证及会话关联记忆提示 | “帮我搜一下之前怎么解决的 / 把相关专题也带出来 / 调出那天原话与关联结论” |
+| `memory_forget` | Lazy | 写入追加式墓碑软隐藏记忆（支持 `undo: true` 恢复与 `cascadeSuperseded` / `excludeIds` 防“剥洋葱”级联隐藏）；模糊匹配多条时先列候选防误删 | “这条连同它替代过的旧版本别再提了（后悔了还能恢复）” |
+| `memory_topic` | Lazy | 创建、读取或列出 `topics/*.md` 跨区主题页（覆盖前自动留 `.bak`） | “把几个项目通用的避坑整理成一张带双链的百科卡片” |
+| `memory_audit` | Lazy | 零 LLM 确定性「清醒梦」体检：预算超限风险、陈旧项目、重复候选、超长 `supersedes` 链与分叉头节点冲突、断链/孤儿页/别名冲突 | “帮我的记忆库做一次全身体检，看看哪里重复、哪里分叉或断链” |
+| `memory_dream` | Lazy | 双层清醒梦机械保洁与语义提案引擎（先草稿、后确认、强制快照与一键回滚） | “先给出一份清理/合并草案让我拍板，拍板前自动留快照随时可撤回” |
+| `memory_privacy` | Lazy | 管理单会话级无痕/隐私开关（`status` / `set` / `clear` / `list`，本机 `session-privacy.json` 30 天过期），支持 `AGY_MEMORY_INCOGNITO=1` 全局覆盖 | “这次敏感对话开启无痕，不注入旧记忆也不归档原话，且绝不带去其他电脑” |
+| `memory_dashboard` | Lazy | 打开单文件自包含原生 **MCP App** 面板（`ui/dashboard.html`，跟随宿主明暗主题） | “把记忆档案柜图形面板打开给我点着看” |
 
-此外，支撑可视化面板交互的 4 个内部工具（`memory_ui_*`）全部声明为 `visibility: ["app"]`，**对大模型上下文完全不可见**，既能丝滑点按钮筛选/遗忘/恢复/体检，又零占用 AI 工具槽位。
+此外，支撑可视化面板交互的内部工具（`memory_ui_*`）全部声明为 `visibility: ["app"]`，**对大模型上下文完全不可见**，既能丝滑点按钮筛选/遗忘/恢复/无痕切换/体检，又零占用 AI 工具槽位。
 
 > **大白话翻译**：  
-> AI 平时只带 6 把核心工具，精简趁手；图形面板里的点选按钮背后还有 4 个专属小马达，但它们只听面板指挥、不出现在 AI 的视野里，一点不浪费思考空间。
+> AI 平时只随身带最常用的 2 把工具（记与查），其余 6 把按需现拿，大幅省 Token；图形面板背后的按钮马达只听面板指挥、不出现在 AI 视野里，一点不浪费思考空间。
 
 ---
 
@@ -104,6 +106,11 @@
   - **先 Pull 他机再 Push 本机**：`syncL3ToRclone` 共用单次 `rclone lsjson` 自动拉取其他设备的新增/增长 `journal/` 分片（支持通过 `config.json` 的 `l3PullBooks` 或 `--l3-pull-books` 扩展至 `works/`，或 `--no-l3-pull` 跳过），下载后校验字节数、MD5、逐行 JSONL 与既有前缀一致性，提交段短持文件锁原子替换；
   - **脱敏严格单次幂等与 L3 断更根治**：`lib/redact.mjs` 对命令行参数与嵌套 JSON 字符串单次脱敏即收敛至不动点，`scripts/hook-stop.mjs` 在候选 `transcriptPath` 校验不通过时安全回退同会话默认 `transcript.jsonl`；
   - **借机安全门禁**：统一识别借机标记拦截所有云端外传与冷备任务，跳过借机前宿主机旧会话，与 `agy-pocket` 借机临时缓存 `.guest-l3-cache/` 彻底解耦。
+- **v0.10.0 原话溯源、更正链防“剥洋葱”、单会话无痕与分叉追踪**：
+  - **原话溯源关联（`sourceConversationId`）**：记忆条目可选绑定来源会话 UUID，按 `conversationId` 召回原话时附带该会话沉淀记忆的克制状态提示，已遗忘条目默认仅显示脱敏占位（`已遗忘记录`）；
+  - **更正链防“剥洋葱”（`cascadeSuperseded` / `excludeIds`）**：遗忘链头记忆时可一键级联隐藏下游被替代旧记录，避免“删了新版、旧版又冒出来”，并支持用 `excludeIds` 保留指定历史版本，同时打通 `memory_dream` 提案；
+  - **单会话级无痕开关（`memory_privacy` / `AGY_MEMORY_INCOGNITO`）**：单会话状态写入本机 `session-privacy.json`（30 天过期、不入 Git/冷备/随身包，备注执行凭据拦截），支持独立控制禁注入（`skipInject`）与禁归档（`skipArchive`）；
+  - **分叉头节点追踪与同步轻量告警**：`memory_audit` 与 `scripts/sync.mjs` 合并后自动追踪多端并发更正分叉到各自最新分支头，提醒人工裁决。
 
 ## 四、多设备同步与定时冷备份指南
 

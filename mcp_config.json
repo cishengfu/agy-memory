@@ -24,6 +24,9 @@
         "memory_topic": {
           "eager": false
         },
+        "memory_privacy": {
+          "eager": false
+        },
         "memory_dashboard": {
           "eager": false
         }

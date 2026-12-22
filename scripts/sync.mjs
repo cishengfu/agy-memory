@@ -9,8 +9,9 @@ import {
   readAllMemoriesWithStats, withFileLock,
 } from '../lib/store.mjs';
 import { checkedPath, ordinaryFile } from '../lib/fs-safe.mjs';
+import { detectForkConflicts } from '../lib/audit.mjs';
 import { detectSystemProxyEnv } from '../lib/cloud.mjs';
-import { redactText } from '../lib/redact.mjs';
+import { redactFields, redactText } from '../lib/redact.mjs';
 import { formatLocalISO } from '../lib/workspace.mjs';
 
 function hasExplicitGitProxy(dir, env) {
@@ -106,7 +107,7 @@ function isLedgerFile(name) {
 
 function privateGitPath(name) {
   return name.split('/').some((part) =>
-    /^(?:state\.json|device\.json|sessions\.jsonl|\.agy-backup-owner|\.agy-memory\.lock.*|\.env(?:\..*)?|\.git(?:attributes|modules))$/i.test(part) ||
+    /^(?:state\.json|device\.json|sessions\.jsonl|session-privacy\.json|\.agy-backup-owner|\.agy-memory\.lock.*|\.env(?:\..*)?|\.git(?:attributes|modules))$/i.test(part) ||
     /\.(?:tmp|log|bak)$/i.test(part));
 }
 
@@ -307,7 +308,7 @@ function checkOutgoingHistory(dir, head, upstream) {
   // inspect commits the fetched destination has not already received.
   const range = upstream ? [head, '^' + upstream] : [head];
   const log = ['log', '--full-history', '-m', '-1', '--format=%H'];
-  const localOnly = ['state.json', 'sessions.jsonl', 'device.json', 'backup.log', 'debug.log',
+  const localOnly = ['state.json', 'sessions.jsonl', 'session-privacy.json', 'device.json', 'backup.log', 'debug.log',
     '.agy-backup-owner', '.agy-memory.lock', '*.tmp', '*.bak'];
   const withPrivate = git(dir, [...log, '--diff-filter=ACMRT', ...range, '--', ...localOnly], '检查待推送历史');
   if (withPrivate.trim()) throw new Error('待推送历史中存在本机私有文件，请先处理本地历史');
@@ -359,7 +360,15 @@ export function syncRepo(opts = {}) {
       pushed = true;
     }
   }
-  return { ok: true, conflict: false, dataDir, deviceId, branch, remoteUrl, committed: snapshot.committed, rebased, pushed };
+  let forkWarnings = [];
+  if (rebased) {
+    try {
+      forkWarnings = redactFields(detectForkConflicts(dataDir));
+    } catch {
+      forkWarnings = [];
+    }
+  }
+  return { ok: true, conflict: false, dataDir, deviceId, branch, remoteUrl, committed: snapshot.committed, rebased, pushed, forkWarnings };
 }
 
 function parseCliArgs(argv) {
@@ -419,6 +428,17 @@ if (isMain) {
       console.log(
         `同步完成 (device=${res.deviceId})｜本地提交: ${res.committed ? '是' : '无新改动'}｜远端拉取: ${res.rebased ? '是' : '跳过'}｜推送远端: ${res.pushed ? '是' : '未推送'}`
       );
+      if (Array.isArray(res.forkWarnings) && res.forkWarnings.length > 0) {
+        const brief = res.forkWarnings
+          .map((fw) => {
+            const heads = (fw.branches || []).map((b) => b.headId).join(', ') || (fw.newIds || []).join(', ');
+            return `基线 ${fw.baselineId || fw.oldId} -> 分支头 [${heads}]`;
+          })
+          .join('；');
+        console.log(
+          `⚠️ 合并后检测到 ${res.forkWarnings.length} 处更正链分叉（${redactText(brief)}），请运行 memory_audit 查看详情并裁决。`
+        );
+      }
     } else {
       console.error(`未知子命令（支持 init / status / sync）`);
       process.exit(1);

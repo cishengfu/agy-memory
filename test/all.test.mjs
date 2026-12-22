@@ -480,6 +480,7 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
         'memory_audit',
         'memory_dream',
         'memory_topic',
+        'memory_privacy',
         'memory_dashboard',
         'memory_ui_snapshot',
         'memory_ui_forget',
@@ -492,6 +493,7 @@ test('mcp-server 子进程端到端: initialize -> tools/list -> remember/recall
         'memory_ui_dream_status',
         'memory_ui_maintain',
         'memory_ui_dream_action',
+        'memory_ui_privacy_clear',
       ]
     );
 
@@ -611,6 +613,7 @@ test('install.mjs 端到端: 生成完整插件包且二次安装不覆盖用户
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_forget.eager, false);
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_audit.eager, false);
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_topic.eager, false);
+    assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_privacy.eager, false);
     assert.equal(mcpCfg.mcpServers['agy-memory'].tools.memory_dashboard.eager, false);
     const shippedPanel = path.join(REPO_ROOT, 'ui', 'dashboard.html');
     const installedPanel = path.join(res1.targetDir, 'ui', 'dashboard.html');

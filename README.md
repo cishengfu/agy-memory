@@ -3,7 +3,7 @@
   <h1>哈基秘书 · AGY Memory</h1>
   <p>一个零依赖、KV-Cache 友好的 <strong>Google Antigravity</strong> 跨工作区轻量长期记忆插件</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v0.9.1-blue?style=flat-square" alt="version" />
+    <img src="https://img.shields.io/badge/version-v0.10.0-blue?style=flat-square" alt="version" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="license" />
     <img src="https://img.shields.io/badge/node-%3E%3D20-339933?style=flat-square" alt="node" />
     <img src="https://img.shields.io/badge/deps-zero%20runtime-purple?style=flat-square" alt="zero-deps" />
@@ -21,18 +21,19 @@
    - `projects.md`：跨工作区项目地图（每个工作区保留简洁一节，原地更新不膨胀）；
    - `memories/<deviceId>.jsonl`（并自动合并读取老版 `memories.jsonl`）：按本机设备分片追加记录跨区决定、经验与踩坑，遗忘/恢复同样写入追加式墓碑事件，Git 同步会检查本地分片记录，并在隔离副本中处理变基；
    - `topics/*.md`：跨工作区常青主题页（支持 `aliases`/`workspaces`/`pin` 元信息与 `[[双链]]` 互连）；
-   - `sessions.jsonl` & `device.json` & `state.json` & `config.json`：均列入 `.gitignore`，仅本机保留，不参与多端同步（`config.json` 为可选本地预算覆盖，如 `sessionMaxChars` / `compactMaxChars`，带安全封顶）。
+   - `sessions.jsonl` & `session-privacy.json` & `device.json` & `state.json` & `config.json`：均列入 `.gitignore`，仅本机保留，不参与多端同步与冷备（`session-privacy.json` 记录单会话无痕开关，30 天自动过期；`config.json` 为可选本地预算覆盖，如 `sessionMaxChars` / `compactMaxChars`，带安全封顶）。
 2. **`SessionStart` 极薄路标注入（默认 ≤ 4500 字符）**：新会话启动时只注入一次，采用 8 位短 ID 摘要、非当前工作区按单区 ≤ 2 条严格限流防刷屏；项目地图自适应单行路标（当前工作区置顶、超预算时动态收缩摘要并提示余量），跨区主题页仅注无结论路标（最多 8 条），避免截断并保护 KV-Cache 前缀缓存；每条跨区内容强标 `[本区]` / `[其他工作区]` / `来源` 防串台红线。内置零 Token 清醒梦提醒哨兵（平时 0 字符静默，仅在开场或 `/compact` 预算 ≥ 85%、子板块路标出现省略或超 14 天未体检时轻提示）。
 3. **`PreInvocation` 上下文压缩自动防失忆重注**：平时零注入，已实现 `/compact` 指令、步数回落与尾部压缩标记三路检测与防重复护栏（待真机 `/compact` 样本进一步校准，支持设置 `AGY_MEMORY_DEBUG=1` 记录 `~/.agy-memory/debug.log` 观测日志）。
 4. **`Stop` 毫秒级会话索引**：每轮结束同步更新元数据索引，零上下文占用。
-5. **分级懒加载本地 Stdio MCP 工具 + 原生 MCP App 可视化面板**（仅 `memory_remember` / `memory_recall` 保持 Eager，其余 5 个低频工具设为 Lazy 按需加载大幅降低常驻 Token）：
-   - `memory_remember`：写入 `memory` / `project` / `preference`（支持 `supersedes` 与标签自动小写归一化）；
-   - `memory_recall`：按关键词（支持中文无空格 2-gram 重叠与轻量 **IDF 权重排序**）、工作区或 `conversationId` 检索记忆，支持跨区主题页检索与 **1 跳 `[[双链]]` 自动展开**，并可拉取历史会话原话证据；
-   - `memory_forget`：标记「别再提」或恢复遗忘（多命中时返回候选列表防止误删）；
+5. **分级懒加载本地 Stdio MCP 工具 + 原生 MCP App 可视化面板**（仅 `memory_remember` / `memory_recall` 保持 Eager，其余 6 个低频工具设为 Lazy 按需加载大幅降低常驻 Token）：
+   - `memory_remember`：写入 `memory` / `project` / `preference`（支持 `supersedes`、`sourceConversationId` 原话溯源外键与标签自动小写归一化）；
+   - `memory_recall`：按关键词（支持中文无空格 2-gram 重叠与轻量 **IDF 权重排序**）、工作区或 `conversationId` 检索记忆，支持跨区主题页检索与 **1 跳 `[[双链]]` 自动展开**，并可拉取历史会话原话证据及会话级关联记忆提示（已遗忘项默认脱敏占位）；
+   - `memory_forget`：标记「别再提」或恢复遗忘（多命中时返回候选列表防止误删；支持 `cascadeSuperseded` / `excludeIds` 防“剥洋葱”式旧记录回魂）；
    - `memory_topic`：管理跨区主题页（`read` / `write` / `list`，`replace` 前自动留 `.bak`，引导附来源标注、原话摘录与认知演变史）；
-   - `memory_audit`：零 LLM 确定性「清醒梦」体检（默认严格只读零写盘，显式 `recordAudit: true` 时同步刷新体检时间与待办队列），检查预算截断风险、陈旧项目、高相似重复候选、`supersedes` 链、标签分裂及主题断链/孤儿页/别名冲突；
+   - `memory_audit`：零 LLM 确定性「清醒梦」体检（默认严格只读零写盘，显式 `recordAudit: true` 时同步刷新体检时间与待办队列），检查预算截断风险、陈旧项目、高相似重复候选、`supersedes` 链与分叉头节点冲突、标签分裂及主题断链/孤儿页/别名冲突；
    - `memory_dream`：双层「清醒梦」优化与定期保洁引擎（支持零 LLM 机械保洁含 L3 `works/` 超 7 天无损 `.gz` 压缩、语义提案草稿、强制快照落盘与一键回滚）；
-   - `memory_dashboard`：内置原生 **MCP App** 可视化记忆面板（零依赖轻量 `postMessage` 桥接，支持 `aux_pane` 与 `global` 入口，内置 **2D Canvas `[[双链]]` 星图**、**录屏隐私遮罩**、**Markdown 预览导入**与一键清醒梦体检；`memory_ui_*` 工具均声明 `visibility: ["app"]`，对模型上下文零占用）。
+   - `memory_privacy`（Lazy）：管理单会话级无痕开关（`status` / `set` / `clear` / `list`，支持细粒度 `skipInject` / `skipArchive` / `incognito` 与凭据拦截备注，配合环境变量 `AGY_MEMORY_INCOGNITO=1` 实现全局无痕覆盖）；
+   - `memory_dashboard`：内置原生 **MCP App** 可视化记忆面板（零依赖轻量 `postMessage` 桥接，支持 `aux_pane` 与 `global` 入口，内置 **2D Canvas `[[双链]]` 星图**、**录屏隐私遮罩**、**单会话无痕切换**、**Markdown 预览导入**与一键清醒梦体检；`memory_ui_*` 工具均声明 `visibility: ["app"]`，对模型上下文零占用）。
 6. **首次会话轻量导览与按需家族教程（`haji-family-guide`）**：全新安装后的首次会话只附 3–4 行极简轻提示；日常零常驻占用，随时说出「哈基教程」或「什么时候用哪个插件」即可按本机实际已装成员按需展开速查导览。
 7. **L3 原话级双册归档与「原话档案」Tab（`v0.7.x`）**：`Stop` 钩子自动分离沉淀纯对话原话（`journal/`）与工具执行过程（`works/`），面板新增「原话档案」视图（含敏感字段脱敏与外置存储扩展位），支持按 `conversationId` 或日期区间流式溯源。
 8. **`v0.8.0` 三轻量安全与召回升级**：内置 Cookie / `Set-Cookie` 与常见高置信凭据同源脱敏、召回三道降噪闸门 + `0.35` 尾噪截断、以及防复活墓碑事件 + 5 维健康探针 + Windows 原子写重试。
@@ -40,6 +41,11 @@
    - **双向 L3 云端互通（先 Pull 后 Push）**：`syncL3ToRclone` 与 `scripts/auto-backup.mjs` 自动按 `deviceId` 拉取他机新增/增长分片（默认仅拉取 `journal/`，可在 `config.json` 配置 `l3PullBooks` 或 CLI 传 `--l3-pull-books` / `--no-l3-pull`），经字节数、MD5、合法 JSONL 与前缀一致校验后短持锁原子落盘，空仓新副机亦可首跑直拉主力机原话；
    - **脱敏单次严格幂等 & `Stop` 钩子安全回退**：根治命令行 `--flag` 与 JSON 嵌套字符串二轮脱敏破坏引号/反引号问题，同时修复宿主传入非默认 `transcriptPath` 时 L3 归档静默跳过问题；
    - **借机态 Fail-Closed 隔离**：自动识别 `.guest-mode.json` / `.agy-pocket-guest.lock` 拦截所有云端与本地外发备份，排除 `.guest-l3-cache/` 防止回流膨胀，并隔离借机前宿主已有旧会话。
+10. **`v0.10.0` 原话溯源外键、防“剥洋葱”级联遗忘、单会话无痕与分叉头节点追踪**：
+    - **原话溯源关联（`sourceConversationId`）**：`memory_remember` 支持绑定来源会话 UUID，`memory_recall({ conversationId })` 拉取原话时自动附带克制的会话级关联记忆列表，已遗忘条目默认脱敏占位（`已遗忘记录`）；
+    - **更正链防“剥洋葱”（`cascadeSuperseded` / `excludeIds`）**：遗忘链头记忆时自动探测受波及的旧版本，支持可选级联隐藏整条更正链并用 `excludeIds` 豁免需保留节点，同时联动 `memory_dream` 提案；
+    - **单会话级无痕开关（`memory_privacy` / `AGY_MEMORY_INCOGNITO`）**：配置落盘于本机 `~/.agy-memory/session-privacy.json`（30 天自动过期，已入 `.gitignore`、冷备与 `agy-pocket` 强排隔离），支持 `SessionStart` / `PreInvocation` 零注入与 `Stop` 零索引/零 L3 归档，面板提供零常驻噪音的轻开关；
+    - **多端分叉头节点追踪**：`memory_audit` 与 `scripts/sync.mjs` 合并后自动识别多设备并发更正同一基线产生的分叉，沿各自更正链追踪到最新分支头节点并给出轻量告警。
 
 ## 环境要求
 

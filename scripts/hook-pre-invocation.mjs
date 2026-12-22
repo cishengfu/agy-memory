@@ -1,10 +1,16 @@
 import { evaluatePreInvocation } from '../lib/compact.mjs';
 import { ensureStore, getDataDir } from '../lib/store.mjs';
 import { finishHook, readHookStdin } from '../lib/hook-io.mjs';
+import { getSessionPrivacy, isEnvIncognito } from '../lib/session-privacy.mjs';
 
 async function main() {
   try {
     const payload = await readHookStdin(1200);
+
+    if (isEnvIncognito()) {
+      finishHook({});
+      return;
+    }
 
     if (!payload.conversationId) {
       finishHook({});
@@ -12,6 +18,11 @@ async function main() {
     }
 
     const dataDir = getDataDir();
+    if (getSessionPrivacy(dataDir, payload.conversationId).skipInject) {
+      finishHook({});
+      return;
+    }
+
     ensureStore(dataDir);
 
     const decision = evaluatePreInvocation(dataDir, payload);

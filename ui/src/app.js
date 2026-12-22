@@ -45,6 +45,7 @@ const state = {
   includeForgotten: false,
   includeSuperseded: false,
   privacyMode: loadPrivacyPref(),
+  privacyListOpen: false,
   topicViewMode: 'split',
   graphKey: '',
   graphNodes: [],
@@ -97,7 +98,7 @@ const state = {
   fallbackTimer: null,
 };
 
-const app = new App({ name: 'agy-memory-dashboard', version: '0.9.1' }, {});
+const app = new App({ name: 'agy-memory-dashboard', version: '0.10.0' }, {});
 
 function escapeHtml(raw) {
   return String(raw ?? '')
@@ -522,6 +523,7 @@ function mountShell() {
       </div>
     </header>
     <div id="stats-row" class="stats-row"></div>
+    <div id="privacy-banner" class="hidden"></div>
     <nav id="tabs-row" class="tabs"></nav>
     <div id="import-drawer" class="import-drawer hidden"></div>
     <div id="toolbar-row" class="toolbar">
@@ -626,6 +628,33 @@ function mountShell() {
     if (action === 'forget' || action === 'restore') {
       const id = target.getAttribute('data-id');
       await toggleForgetMemory(id, action === 'restore');
+      return;
+    }
+
+    if (action === 'toggle-privacy-list') {
+      state.privacyListOpen = !state.privacyListOpen;
+      renderPrivacyBanner();
+      return;
+    }
+
+    if (action === 'clear-session-privacy') {
+      const convId = target.getAttribute('data-id') || '';
+      if (!convId || state.busyIds.has(convId)) return;
+      state.busyIds.add(convId);
+      renderPrivacyBanner();
+      try {
+        const res = await callAppTool('memory_ui_privacy_clear', { conversationId: convId });
+        if (state.snapshot && Array.isArray(res?.privacySessions)) {
+          state.snapshot.privacySessions = res.privacySessions;
+          if (typeof res.envIncognito === 'boolean') state.snapshot.envIncognito = res.envIncognito;
+        }
+        showToast('已解除该会话无痕状态');
+      } catch (err) {
+        showToast(err?.message || '解除无痕失败');
+      } finally {
+        state.busyIds.delete(convId);
+        renderPrivacyBanner();
+      }
       return;
     }
 
@@ -910,6 +939,40 @@ function syncPrivacyUi() {
   }
 }
 
+function renderPrivacyBanner() {
+  const el = document.getElementById('privacy-banner');
+  if (!el) return;
+  const list = state.snapshot?.privacySessions || [];
+  const envOn = Boolean(state.snapshot?.envIncognito);
+  if (!envOn && list.length === 0) {
+    state.privacyListOpen = false;
+    el.className = 'hidden';
+    el.innerHTML = '';
+    return;
+  }
+  el.className = 'privacy-banner';
+  const rowsHtml = state.privacyListOpen && list.length > 0
+    ? `<div class="privacy-banner-list">${list
+        .map((it) => {
+          const mode = it.incognito ? '完全无痕' : it.skipInject ? '仅禁注入' : '仅禁归档';
+          const busy = state.busyIds.has(it.conversationId);
+          return `<div class="privacy-banner-row"><div class="meta-row"><span class="mono" title="${escapeHtml(it.conversationId)}">${escapeHtml(it.conversationId.slice(0, 12))}</span><span class="badge badge-warn">${mode}</span>${it.note ? `<span class="brand-sub">${escapeHtml(it.note)}</span>` : ''}<span class="brand-sub">${escapeHtml(formatShortTime(it.updatedAt))}</span></div><button type="button" class="btn btn-sm" data-action="clear-session-privacy" data-id="${escapeHtml(it.conversationId)}" ${busy ? 'disabled' : ''}>一键解除</button></div>`;
+        })
+        .join('')}</div>`
+    : '';
+  el.innerHTML = `
+    <div class="privacy-banner-row">
+      <div class="meta-row">
+        <span class="badge badge-warn">无痕开关</span>
+        ${envOn ? '<span class="badge badge-danger">环境变量全局无痕已开启</span>' : ''}
+        ${list.length > 0 ? `<span>当前 <strong>${list.length}</strong> 个会话处于隐私/无痕状态</span>` : '<span>当前进程受 AGY_MEMORY_INCOGNITO 环境变量静默保护</span>'}
+      </div>
+      ${list.length > 0 ? `<button type="button" class="btn btn-sm" data-action="toggle-privacy-list">${state.privacyListOpen ? '收起列表' : '查看/解除'}</button>` : ''}
+    </div>
+    ${rowsHtml}
+  `;
+}
+
 function invalidateImportPreview() {
   state.importDraftVersion += 1;
   state.importPreview = null;
@@ -1153,6 +1216,7 @@ function renderTabsAndToolbar() {
       ${s.badMemoryLines > 0 ? `<span class="stat-pill badge-warn">损坏行 <strong>${s.badMemoryLines}</strong></span>` : ''}
     `;
   }
+  renderPrivacyBanner();
 
   const tabsEl = document.getElementById('tabs-row');
   if (tabsEl) {
@@ -2283,7 +2347,10 @@ function renderAuditTab() {
           .map((x) => `<div class="card-detail">• ⚠️ 悬空引用：<span class="mono">${escapeHtml(x.id)}</span> → 不存在 <span class="mono">${escapeHtml(x.target)}</span></div>`)
           .join('')}
         ${(d.forkConflicts || [])
-          .map((x) => `<div class="card-detail">• ⚠️ 分叉冲突：<span class="mono">${escapeHtml(x.oldId)}</span> 被多条替代（${escapeHtml(x.newIds.join(', '))}）</div>`)
+          .map((x) => {
+            const heads = (x.branches || []).map((b) => `${b.headId}${b.hasSubFork ? '(含二次分叉)' : ''}`).join(', ');
+            return `<div class="card-detail">• ⚠️ 分叉冲突（未裁决）：基线 <span class="mono">${escapeHtml(x.baselineId || x.oldId)}</span>（仅作参考）→ ${heads ? `分支头 ${escapeHtml(heads)}` : escapeHtml((x.newIds || []).join(', '))}</div>`;
+          })
           .join('')}
         ${(d.longChains || [])
           .map((ch) => `<div class="card-detail">• 📏 过深链条（${ch.length} 层）：${escapeHtml(ch.join(' → '))}</div>`)

@@ -176,6 +176,7 @@ export function installPlugin(opts = {}) {
           memory_audit: { eager: false },
           memory_dream: { eager: false },
           memory_topic: { eager: false },
+          memory_privacy: { eager: false },
           memory_dashboard: { eager: false },
         },
       },

@@ -3,12 +3,23 @@ import { ensureStore, getDataDir, isNoiseSubagentSession, upsertSession } from '
 import { syncTranscriptToL3 } from '../lib/l3.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
 import { finishHook, readHookStdin } from '../lib/hook-io.mjs';
+import { getSessionPrivacy, isEnvIncognito } from '../lib/session-privacy.mjs';
 
 async function main() {
   try {
     const payload = await readHookStdin(1500);
 
+    if (isEnvIncognito()) {
+      finishHook({});
+      return;
+    }
+
     const dataDir = getDataDir();
+    if (getSessionPrivacy(dataDir, payload.conversationId).skipArchive) {
+      finishHook({});
+      return;
+    }
+
     ensureStore(dataDir);
 
     if (isConversationId(payload.conversationId)) {
