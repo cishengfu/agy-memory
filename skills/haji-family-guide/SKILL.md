@@ -15,10 +15,9 @@ description: 哈基家族插件生态的交互式新手导览与按场景速查�
 
 ## 2. 新账号开荒 4 步走（从毛坯房到顺手工作台）
 
-### 第 0 步：先把 Antigravity 软件界面汉化（若用户界面还是英文）
-- 哈基插件的面板和 AI 回复本身已经是简体中文，但 Antigravity 宿主软件刚下载时菜单和设置页是英文。
-- 推荐社区开源汉化仓库：`https://github.com/antigravity-cn-community/Antigravity-Chinese-Localization`
-- 如果用户还没汉化且想马上汉化：提示他直接把该仓库链接发给 AI，说一句「**按这个仓库帮我把 Antigravity 汉化成中文，动手前先帮我备份原版 `app.asar`**」（如未安装第三方魔改挂件，直接按上游说明覆盖即可；以后版本更新冲掉汉化再补一次即可）。
+### 第 0 步：先把 Antigravity 软件界面切成中文（若用户界面还是英文）
+- 哈基插件的面板和 AI 回复本身已经是简体中文；**Antigravity `v2.43.0+` 已原生支持官方简体中文**，首选直接按 `Ctrl + ,`（macOS 为 `Cmd + ,`）打开 **Settings > Appearance > Language**，选择 **Chinese (Simplified)** 或 **System default** 跟随系统语言。
+- 仅当当前账号暂未灰度到官方 **Language** 菜单、或仍在使用旧版本时，再以社区开源汉化仓库兜底：`https://github.com/antigravity-cn-community/Antigravity-Chinese-Localization`（可让 AI 先备份原版 `app.asar` 再按上游说明覆盖，后续官方中文放量后即可切回原版）。
 
 ### 第 1 步：做一次「2 分钟入职建档」（把个人习惯灌进哈基秘书）
 新账号刚装完插件，记忆库是空的。若用户还没建档，直接化身“入职面试官”，一次用 **3–4 个简短问题** 问清：
@@ -76,4 +75,4 @@ description: 哈基家族插件生态的交互式新手导览与按场景速查�
 - 「打开哈基工程师，看看军火库里有什么技能卡」
 - 「打开哈基搬运工，只读认领本地视频目录并预览这个 B 站合集缺哪几集」
 - 「哈基老师带我学：我想系统学一下 TypeScript / Python」
-- 「帮我按 `Antigravity-Chinese-Localization` 把软件界面汉化成中文」
+- 「Antigravity 怎么切中文？（优先走官方 Settings > Appearance > Language，未灰度到再用社区汉化兜底）」
