@@ -8,6 +8,7 @@ import {
   deriveDefaultL3Remote,
   hasAnyL3Archives,
   resolveL3PullBooks,
+  splitRcloneRemote,
   syncBackupToRclone,
   syncL3ToRclone,
 } from '../lib/cloud.mjs';
@@ -229,7 +230,14 @@ export function runAutoBackup(opts = {}) {
 
   // [3/5] 云端备份包上传与轮转（rclone）
   let cloudSummary = { attempted: false, ok: false, skipped: true };
+  let cloudNetworkUnreachable = false;
+  let cloudRemoteRoot = '';
   if (rcloneRemote) {
+    try {
+      cloudRemoteRoot = splitRcloneRemote(rcloneRemote).remoteRoot;
+    } catch {
+      cloudRemoteRoot = '';
+    }
     cloudSummary = { attempted: true, ok: false, skipped: false };
     report(3, 'cloud-backup', 'start', '云端备份上传（rclone）：正在检查云端配额并准备上传...');
     try {
@@ -291,7 +299,10 @@ export function runAutoBackup(opts = {}) {
         );
       }
     } catch (err) {
-      const msg = '云端操作失败，请检查远端、认证和配额';
+      cloudNetworkUnreachable = Boolean(err?.networkUnreachable || err?.code === 'CLOUD_UNREACHABLE');
+      const msg = cloudNetworkUnreachable
+        ? '云端网络不可达或连接超时，已快速失败'
+        : '云端操作失败，请检查远端、认证和配额';
       warnings.push(`云盘(rclone)备份异常（不影响本地与 Git 备份）：${msg}`);
       cloudSummary = { attempted: true, ok: false, remote: '', error: msg };
       report(3, 'cloud-backup', 'warn', `云端备份上传（rclone）：异常，已跳过（${msg}）`);
@@ -328,7 +339,20 @@ export function runAutoBackup(opts = {}) {
   }
 
   let l3CloudSummary = { attempted: false, ok: false, skipped: true };
+  let l3RemoteRoot = '';
   if (effectiveL3Remote) {
+    try {
+      l3RemoteRoot = splitRcloneRemote(effectiveL3Remote).remoteRoot;
+    } catch {
+      l3RemoteRoot = '';
+    }
+  }
+  if (effectiveL3Remote && cloudNetworkUnreachable && cloudRemoteRoot && l3RemoteRoot === cloudRemoteRoot) {
+    const reason = '同远端云盘刚因网络不可达超时失败，已熔断跳过 L3 重复等待';
+    warnings.push(`云盘(rclone) L3 同步已跳过：${reason}`);
+    l3CloudSummary = { attempted: true, ok: false, skipped: true, remote: '', reason };
+    report(4, 'l3-sync', 'skipped', `L3 原话归档云端同步：${reason}`);
+  } else if (effectiveL3Remote) {
     l3CloudSummary = { attempted: true, ok: false, skipped: false };
     report(4, 'l3-sync', 'start', 'L3 原话归档云端同步：开始校验并增量同步双册分片（耗时较长，请耐心等待）...');
     try {
