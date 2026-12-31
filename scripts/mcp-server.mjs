@@ -56,9 +56,9 @@ const DEFAULT_DASHBOARD_HTML_PATH = path.resolve(
 const PKG_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-    return pkg.version || '0.10.0';
+    return pkg.version || '0.10.3';
   } catch {
-    return '0.10.0';
+    return '0.10.3';
   }
 })();
 
