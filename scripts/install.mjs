@@ -14,7 +14,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
  */
 function parseArgs(argv) {
   let targetDir = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-memory');
-  let dataDir = path.join(os.homedir(), '.agy-memory');
+  let dataDir;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -115,22 +115,57 @@ export function resolveNodeRuntime(env = process.env, execPath = process.execPat
   };
 }
 
+function readConfig(targetDir, name) {
+  const file = ordinaryFile(checkedPath(targetDir, name));
+  if (!fs.existsSync(file)) return {};
+  let config;
+  try { config = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch {}
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error(`${name} 无法解析为配置对象，请先修复，已保留原文件`);
+  }
+  return config;
+}
+
+function resolveDataDir(explicit, previous) {
+  if (explicit !== undefined) return checkedPath(explicit);
+  if (previous === undefined) return checkedPath(path.join(os.homedir(), '.agy-memory'));
+  const invalid = new Error('旧 AGY_MEMORY_HOME 绑定无效，请检查配置或显式传入 --data-dir');
+  if (typeof previous !== 'string' || !path.isAbsolute(previous) || previous.trim() !== previous ||
+      previous === path.parse(previous).root) throw invalid;
+  let dir;
+  try {
+    dir = checkedPath(previous);
+    if (dir === path.parse(dir).root || (fs.existsSync(dir) && !fs.statSync(dir).isDirectory())) throw invalid;
+  } catch { throw invalid; }
+  return dir;
+}
+
 /**
  * 将 agy-memory 安装到指定插件目录并初始化记忆账本目录。
  * @param {{ targetDir?: string, dataDir?: string }} [opts]
  */
 export function installPlugin(opts = {}) {
   const targetDir = checkedPath(opts.targetDir || path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-memory'));
-  const dataDir = checkedPath(opts.dataDir || path.join(os.homedir(), '.agy-memory'));
-  const [source, target, data] = [REPO_ROOT, targetDir, dataDir].map(physicalPath);
-  for (const [a, b] of [[target, data], [source, target], [source, data]]) {
-    if (overlaps(a, b) || overlaps(b, a)) throw new Error('插件源、安装目标及记忆账本目录必须各自独立');
-  }
   if (fs.existsSync(targetDir) && fs.readdirSync(targetDir).length > 0) {
     const manifest = ordinaryFile(checkedPath(targetDir, 'plugin.json'));
     let plugin;
     try { plugin = JSON.parse(fs.readFileSync(manifest, 'utf8')); } catch {}
     if (plugin?.name !== 'agy-memory') throw new Error('非空目标没有本插件的安装清单');
+  }
+
+  const previous = readConfig(targetDir, 'mcp_config.json');
+  const hooks = readConfig(targetDir, 'hooks.json');
+  const servers = previous.mcpServers;
+  const own = servers?.['agy-memory'];
+  for (const section of [servers, own, own?.env, own?.tools, hooks['agy-memory']]) {
+    if (section !== undefined && (!section || typeof section !== 'object' || Array.isArray(section))) {
+      throw new Error('MCP 或 Hook 配置格式无效，请先修复，已保留原文件');
+    }
+  }
+  const dataDir = resolveDataDir(opts.dataDir, own?.env?.AGY_MEMORY_HOME);
+  const [source, target, data] = [REPO_ROOT, targetDir, dataDir].map(physicalPath);
+  for (const [a, b] of [[target, data], [source, target], [source, data]]) {
+    if (overlaps(a, b) || overlaps(b, a)) throw new Error('插件源、安装目标及记忆账本目录必须各自独立');
   }
 
   // Preflight every destination before publishing the first file.
@@ -140,7 +175,6 @@ export function installPlugin(opts = {}) {
     if (!fs.lstatSync(source).isFile()) throw new Error('插件源文件类型不正确');
     return { name, source, target: ordinaryFile(checkedPath(targetDir, name)) };
   });
-  for (const name of ['mcp_config.json', 'hooks.json']) ordinaryFile(checkedPath(targetDir, name));
 
   ensureStore(dataDir);
   const useDefaultDataDir = isDefaultDataDir(dataDir);
@@ -161,15 +195,21 @@ export function installPlugin(opts = {}) {
   const runtime = resolveNodeRuntime();
   const mcpServerPath = path.join(targetDir, 'scripts', 'mcp-server.mjs');
   const mcpConfig = {
+    ...previous,
     mcpServers: {
+      ...servers,
       'agy-memory': {
+        ...own,
         command: runtime.mcpCommand,
         args: [mcpServerPath],
         env: {
+          ...own?.env,
+          ELECTRON_RUN_AS_NODE: undefined,
           AGY_MEMORY_HOME: dataDir,
           ...runtime.mcpEnvExtra,
         },
         tools: {
+          ...own?.tools,
           memory_remember: { eager: true },
           memory_recall: { eager: true },
           memory_forget: { eager: false },
@@ -186,7 +226,9 @@ export function installPlugin(opts = {}) {
 
   // 3. 生成指向本机 Node 可执行文件的 hooks.json
   const hooksConfig = {
+    ...hooks,
     'agy-memory': {
+      ...hooks['agy-memory'],
       SessionStart: [
         {
           type: 'command',

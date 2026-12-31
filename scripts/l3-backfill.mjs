@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { checkedPath } from '../lib/fs-safe.mjs';
 import { forEachJsonlLine, syncTranscriptToL3 } from '../lib/l3.mjs';
 import { redactText } from '../lib/redact.mjs';
+import { getSessionPrivacy, isEnvIncognito } from '../lib/session-privacy.mjs';
 import { ensureStore, getDataDir, readGuestModeState, readSessions } from '../lib/store.mjs';
 import { brainDirectory, isConversationId, transcriptFile } from '../lib/transcript.mjs';
 import { formatLocalISO } from '../lib/workspace.mjs';
@@ -51,13 +52,14 @@ export function backfillBrainToL3(opts = {}) {
   }
   const convFilter = typeof opts.convId === 'string' ? opts.convId.trim() : '';
   const dryRun = Boolean(opts.dryRun);
-  const guestState = readGuestModeState(dataDir);
-  if (guestState.isGuest && guestState.unknownHostIds) {
+  const incognito = isEnvIncognito();
+  const guestState = incognito ? null : readGuestModeState(dataDir);
+  if (incognito || (guestState.isGuest && guestState.unknownHostIds)) {
     return {
       ok: true,
       dryRun,
       skipped: true,
-      reason: 'guest_mode_unknown_host_boundary',
+      reason: incognito ? 'skip_archive' : 'guest_mode_unknown_host_boundary',
       scanned: 0,
       processed: 0,
       skippedBySince: 0,
@@ -109,6 +111,7 @@ export function backfillBrainToL3(opts = {}) {
   for (const cid of dirs) {
     if (convFilter && cid !== convFilter && !cid.startsWith(convFilter)) continue;
     if (guestState.isGuest && guestState.hostConversationIds.has(cid)) continue;
+    if (getSessionPrivacy(dataDir, cid).skipArchive) continue;
     const candidate = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
     const safeTranscript = transcriptFile(candidate, brainDir, cid);
     if (!safeTranscript) continue;

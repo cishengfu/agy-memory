@@ -7,6 +7,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { auditMemories, detectForkConflicts, detectForkConflictsFromRows } from '../lib/audit.mjs';
 import { buildDashboardSnapshot } from '../lib/dashboard.mjs';
+import { readL3Cursors, syncTranscriptToL3 } from '../lib/l3.mjs';
+import { backfillBrainToL3 } from '../scripts/l3-backfill.mjs';
 import {
   clearSessionPrivacy,
   getSessionPrivacy,
@@ -654,4 +656,164 @@ test('S2-6 sync.mjs 合并远端分叉提交返回 forkWarnings、CLI 输出简�
   // 且如果某条分叉记忆后续被手动遗忘，再次审计分叉消失
   forgetMemory(pcDir, { id: csvMem.record.id, reason: '裁决保留 PC 分支' });
   assert.deepEqual(detectForkConflicts(pcDir), []);
+});
+
+function archiveFixture(t, id = 'demo-session') {
+  const home = makeTempDir(t);
+  const dir = path.join(home, '.agy-memory');
+  const brainDir = path.join(home, 'brain');
+  const env = { HOME: home, USERPROFILE: home, AGY_MEMORY_BRAIN_DIR: brainDir, AGY_MEMORY_L3_DIR: dir };
+  const transcriptPath = writeFakeTranscript(brainDir, id, []);
+  const add = (step, text, fields = {}) => fs.appendFileSync(transcriptPath, JSON.stringify({
+    type: 'PLANNER_RESPONSE', step_index: step, created_at: '2026-12-01T10:00:00Z',
+    content: text, thinking: text + '-work', ...fields,
+  }) + '\n');
+  const stop = text => runHook(HOOK_STOP, dir, { conversationId: id, transcriptPath, lastUserInput: text }, env);
+  const tool = (name, args) => runMcpCalls(dir, [{
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { conversationId: id, ...args } },
+  }], env)[0].result;
+  const backfill = dryRun => backfillBrainToL3({ dataDir: dir, brainDir, l3Dir: dir, dryRun });
+  const book = name => {
+    const root = path.join(dir, name);
+    const device = path.join(root, fs.readdirSync(root)[0]);
+    return fs.readFileSync(path.join(device, fs.readdirSync(device)[0]), 'utf8');
+  };
+  return { home, dir, brainDir, id, transcriptPath, add, stop, tool, backfill, book };
+}
+
+test('禁归档期间 Stop、直接同步、回填及预览均不读取或补写双册，进程覆盖同样生效', t => {
+  const f = archiveFixture(t);
+  f.add(0, '隐藏段');
+  setSessionPrivacy(f.dir, { conversationId: f.id, incognito: true });
+  assert.deepEqual(f.stop('隐藏段'), {});
+  const input = { conversationId: f.id, brainDir: f.brainDir, transcriptPath: f.transcriptPath, l3Dir: f.dir };
+  const check = () => {
+    for (const dryRun of [true, false]) {
+      assert.equal(syncTranscriptToL3(f.dir, { ...input, dryRun }).skipped, true);
+      const result = f.backfill(dryRun);
+      assert.deepEqual([result.scanned, result.processed, result.journalAdded, result.worksAdded], [0, 0, 0, 0]);
+    }
+    for (const name of ['journal', 'works', 'l3-cursors.json']) assert.equal(fs.existsSync(path.join(f.dir, name)), false);
+  };
+  check();
+  const other = archiveFixture(t, 'other');
+  other.add(0, '普通日志');
+  const previous = process.env.AGY_MEMORY_INCOGNITO;
+  try {
+    process.env.AGY_MEMORY_INCOGNITO = '1';
+    assert.equal(syncTranscriptToL3(other.dir, { conversationId: other.id,
+      brainDir: other.brainDir, transcriptPath: other.transcriptPath, l3Dir: other.dir }).skipped, true);
+    assert.equal(other.backfill(false).scanned, 0);
+    assert.equal(fs.existsSync(other.dir), false);
+  } finally {
+    if (previous === undefined) delete process.env.AGY_MEMORY_INCOGNITO;
+    else process.env.AGY_MEMORY_INCOGNITO = previous;
+  }
+  assert.equal(other.backfill(false).processed, 1);
+});
+
+test('MCP clear、面板解除、set 关闭及仅恢复归档均快进现有游标，Stop 与回填只收后续', t => {
+  const cases = [
+    ['memory_privacy', { action: 'clear' }],
+    ['memory_ui_privacy_clear', {}],
+    ['memory_privacy', { action: 'set', incognito: false }],
+    ['memory_privacy', { action: 'set', skipArchive: false }],
+  ];
+  for (const [i, [name, args]] of cases.entries()) {
+    const f = archiveFixture(t);
+    if (i > 0) {
+      f.add(0, '公开前段');
+      f.stop('公开前段');
+    }
+    setSessionPrivacy(f.dir, { conversationId: f.id, incognito: true });
+    f.add(i === 0 ? null : '8', '静默段');
+    f.stop('静默段');
+    f.add(i === 0 ? '' : 12, '解除前最后一行');
+    const unlocked = f.tool(name, args);
+    assert.ok(!unlocked.isError, unlocked.content[0].text);
+    const cursor = readL3Cursors(f.dir).conversations[f.id];
+    assert.equal(cursor.lastStepIndex, i === 0 ? 1 : 12);
+    assert.deepEqual(Object.keys(cursor).sort(), ['lastStepIndex', 'updatedAt']);
+    assert.equal(getSessionPrivacy(f.dir, f.id).skipInject, i === 3);
+    assert.equal(f.backfill(true).processed, 0);
+    f.add(i === 0 ? null : 13, '公开后段');
+    if (i % 2) assert.equal(f.backfill(false).processed, 1);
+    f.stop('公开后段');
+    assert.equal(f.backfill(false).processed, 0);
+    for (const name of ['journal', 'works']) {
+      const data = f.book(name);
+      assert.doesNotMatch(data, /静默段|解除前最后一行/);
+      assert.equal(data.trim().split('\n').length, i === 0 ? 1 : 2);
+      assert.match(data, /公开后段/);
+      if (i) assert.match(data, /公开前段/);
+    }
+    assert.doesNotMatch(fs.readFileSync(path.join(f.dir, 'sessions.jsonl'), 'utf8'), /静默段/);
+  }
+});
+
+test('仅禁注入不吞普通待归档内容，恢复归档保留此前的 pendingFull', t => {
+  const f = archiveFixture(t);
+  f.add(0, '短稿', { truncated_fields: ['content', 'thinking'] });
+  setSessionPrivacy(f.dir, { conversationId: f.id, skipInject: true });
+  clearSessionPrivacy(f.dir, f.id, { brainDir: f.brainDir });
+  assert.equal(f.backfill(false).processed, 1);
+  setSessionPrivacy(f.dir, { conversationId: f.id, skipArchive: true });
+  f.add(1, '静默段');
+  clearSessionPrivacy(f.dir, f.id, { brainDir: f.brainDir });
+  const cursor = readL3Cursors(f.dir).conversations[f.id];
+  assert.equal(cursor.lastStepIndex, 1);
+  assert.equal(cursor.pendingFull[0].stepIndex, 0);
+  fs.writeFileSync(path.join(path.dirname(f.transcriptPath), 'transcript_full.jsonl'),
+    JSON.stringify({ step_index: 0, content: '后来补全', thinking: '后来补全' }) + '\n');
+  assert.equal(f.backfill(false).processed, 1);
+  assert.match(f.book('journal'), /后来补全/);
+  assert.doesNotMatch(f.book('works'), /静默段/);
+});
+
+test('借机旧会话与未知边界在 Stop 索引前拦截，兼容两种锁名，明确新会话可以归档', t => {
+  const f = archiveFixture(t);
+  ensureStore(f.dir);
+  f.add(0, '借机记录');
+  const marker = path.join(f.dir, '.guest-mode.json');
+  const blocked = () => {
+    assert.deepEqual(f.stop('宿主末句'), {});
+    assert.equal(fs.readFileSync(path.join(f.dir, 'sessions.jsonl'), 'utf8'), '');
+    assert.equal(f.backfill(false).processed, 0);
+    assert.equal(fs.existsSync(path.join(f.dir, 'journal')), false);
+  };
+  for (const name of ['.agy-pocket-guest.lock', '.agy-pocket/.guest-lock.json']) {
+    const lock = path.join(f.home, name);
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, '{}');
+    blocked();
+    fs.unlinkSync(lock);
+  }
+  fs.writeFileSync(marker, '{}');
+  blocked();
+  fs.writeFileSync(marker, JSON.stringify({ hostConversationIds: [f.id] }));
+  blocked();
+  fs.writeFileSync(marker, JSON.stringify({ hostConversationIds: ['host'] }));
+  f.stop('访客末句');
+  assert.match(fs.readFileSync(path.join(f.dir, 'sessions.jsonl'), 'utf8'), /访客末句/);
+  assert.match(f.book('journal'), /借机记录/);
+});
+
+test('快进游标失败时保留禁归档和原始游标文件，可修复后重试', t => {
+  const f = archiveFixture(t);
+  f.add(2, '禁止补录');
+  setSessionPrivacy(f.dir, { conversationId: f.id, skipArchive: true });
+  const file = path.join(f.dir, 'l3-cursors.json');
+  fs.writeFileSync(file, '{incomplete');
+  const clear = () => f.tool('memory_privacy', { action: 'clear' });
+  const failed = clear();
+  assert.equal(failed.isError, true);
+  assert.match(failed.content[0].text, /游标.*保留无痕/);
+  assert.equal(getSessionPrivacy(f.dir, f.id).skipArchive, true);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{incomplete');
+  fs.writeFileSync(file, JSON.stringify({ conversations: { other: { lastStepIndex: 7 } } }));
+  assert.ok(!clear().isError);
+  const { conversations } = readL3Cursors(f.dir);
+  assert.equal(conversations.other.lastStepIndex, 7);
+  assert.equal(conversations[f.id].lastStepIndex, 2);
+  assert.equal(f.backfill(false).processed, 0);
 });

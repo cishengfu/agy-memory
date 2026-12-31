@@ -56,11 +56,20 @@ test('maintain: 只读预演不写盘，正式保洁清理超期 bak/tmp、轮�
 
   // 构造超期与近期 .bak / .tmp
   fs.mkdirSync(path.join(dir, 'topics'), { recursive: true });
-  const oldBak = path.join(dir, 'projects.md.bak');
+  const oldBak = path.join(dir, `state.invalid-${'a'.repeat(64)}.bak`);
   const oldTopicBak = path.join(dir, 'topics', 'guide.md.bak');
-  const freshBak = path.join(dir, 'preferences.md.bak');
-  const oldTmp = path.join(dir, 'memories', 'stale.tmp');
-  const freshTmp = path.join(dir, 'active.tmp');
+  const freshBak = path.join(dir, `state.invalid-${'b'.repeat(64)}.bak`);
+  const oldTmp = path.join(dir, 'memories', `dev-a.jsonl.${'c'.repeat(32)}.tmp`);
+  const freshTmp = path.join(dir, 'state.json.35.1760000000000.1.abcdef.tmp');
+  const oldAtomic = path.join(dir, 'topics', 'guide.md.35.1760000000000.2.12fedd.tmp');
+  fs.writeFileSync(oldAtomic, 'stale');
+  setFileAge(oldAtomic, nowMs - 90 * 60000);
+  const personal = ['projects.md.bak', 'notes.tmp', 'topics/sketch.tmp', 'topics/handwritten.bak',
+    'memories/stale.tmp', 'memories/manual.bak', 'manual.35.1760000000000.3.a0bfec.tmp', 'state.invalid-short.bak'];
+  for (const name of personal) {
+    fs.writeFileSync(path.join(dir, name), 'keep');
+    setFileAge(path.join(dir, name), nowMs - 20 * 86400000);
+  }
 
   fs.writeFileSync(oldBak, 'old-bak', 'utf8');
   fs.writeFileSync(oldTopicBak, 'old-topic-bak', 'utf8');
@@ -105,8 +114,11 @@ test('maintain: 只读预演不写盘，正式保洁清理超期 bak/tmp、轮�
     config: { logMaxBytes: 65536, logKeepLines: 60 },
   });
   assert.equal(preview.dryRun, true);
-  assert.equal(preview.summary.removedBakCount, 2);
-  assert.equal(preview.summary.removedTmpCount, 1);
+  assert.equal(preview.summary.removedBakCount, 1);
+  assert.equal(preview.summary.removedTmpCount, 2);
+  for (const name of [...personal, 'topics/guide.md.bak']) {
+    assert.ok(preview.warnings.some((warning) => warning.includes(name)));
+  }
   assert.equal(preview.summary.rotatedLogCount, 1);
   assert.equal(preview.summary.quarantinedSessionBadLines, 1);
   assert.equal(preview.summary.prunedConvGuards, 1);
@@ -124,7 +136,9 @@ test('maintain: 只读预演不写盘，正式保洁清理超期 bak/tmp、轮�
   assert.equal(res.ok, true);
   assert.equal(res.dryRun, false);
   assert.equal(fs.existsSync(oldBak), false);
-  assert.equal(fs.existsSync(oldTopicBak), false);
+  assert.equal(fs.readFileSync(oldTopicBak, 'utf8'), 'old-topic-bak');
+  assert.equal(fs.existsSync(oldAtomic), false);
+  for (const name of personal) assert.equal(fs.readFileSync(path.join(dir, name), 'utf8'), 'keep');
   assert.equal(fs.existsSync(freshBak), true);
   assert.equal(fs.existsSync(oldTmp), false);
   assert.equal(fs.existsSync(freshTmp), true);
@@ -181,7 +195,10 @@ test('maintain: auto-backup 联动遵循先备份后保洁、7 天周期节流�
   addMemory(dir, { workspace: 'ws-b', summary: '验证自动备份联动保洁', category: 'workflow' });
 
   const day1 = new Date('2026-12-01T10:00:00+08:00');
-  const oldBak = path.join(dir, 'legacy.bak');
+  const oldBak = path.join(dir, `state.invalid-${'a'.repeat(64)}.bak`);
+  const manual = path.join(dir, 'legacy.bak');
+  fs.writeFileSync(manual, 'my-backup');
+  setFileAge(manual, day1.getTime() - 20 * 86400000);
   fs.writeFileSync(oldBak, 'stale-bak', 'utf8');
   setFileAge(oldBak, day1.getTime() - 20 * 86400000);
 
@@ -192,6 +209,7 @@ test('maintain: auto-backup 联动遵循先备份后保洁、7 天周期节流�
   assert.equal(r1.maintenance.ok, true);
   assert.equal(r1.maintenance.removedBakCount, 1);
   assert.equal(fs.existsSync(oldBak), false);
+  assert.equal(fs.readFileSync(manual, 'utf8'), 'my-backup');
 
   // 第 3 天：未满 7 天 -> 自动跳过保洁
   const day3 = new Date('2026-12-03T10:00:00+08:00');

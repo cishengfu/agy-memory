@@ -676,9 +676,9 @@ function mountShell() {
       const val = target.getAttribute('data-id') || '';
       try {
         await navigator.clipboard.writeText(val);
-        showToast(`已复制 ID：${val}`);
+        showToast('已复制 ID');
       } catch {
-        showToast(`ID：${val}`);
+        showToast('ID 复制失败，请手动复制');
       }
       return;
     }
@@ -830,9 +830,9 @@ function mountShell() {
       if (!pathVal) return;
       try {
         await navigator.clipboard.writeText(pathVal);
-        showToast(`已复制归档路径：${pathVal}`);
+        showToast('已复制归档路径');
       } catch {
-        showToast(`归档路径：${pathVal}`);
+        showToast('归档路径复制失败，请手动复制');
       }
       return;
     }

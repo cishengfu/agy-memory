@@ -1,5 +1,5 @@
 import { isConversationId, resolveSessionTranscript } from '../lib/transcript.mjs';
-import { ensureStore, getDataDir, isNoiseSubagentSession, upsertSession } from '../lib/store.mjs';
+import { ensureStore, getDataDir, isNoiseSubagentSession, readGuestModeState, upsertSession } from '../lib/store.mjs';
 import { syncTranscriptToL3 } from '../lib/l3.mjs';
 import { detectWorkspace } from '../lib/workspace.mjs';
 import { finishHook, readHookStdin } from '../lib/hook-io.mjs';
@@ -20,6 +20,11 @@ async function main() {
       return;
     }
 
+    const guest = readGuestModeState(dataDir);
+    if (guest.isGuest && (guest.unknownHostIds || guest.hostConversationIds.has(payload.conversationId))) {
+      finishHook({});
+      return;
+    }
     ensureStore(dataDir);
 
     if (isConversationId(payload.conversationId)) {

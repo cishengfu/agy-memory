@@ -399,3 +399,70 @@ test('UI 面板瘦身与原生 postMessage 桥接：dashboard.html <= 120 KB、�
     globalThis.document = prevDocument;
   }
 });
+
+test('成品面板在隐私模式下遮住提案差异，复制成功与失败都不在 Toast 显示原值', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'ui', 'dashboard.html'), 'utf8');
+  const elements = new Map();
+  function getElementById(id) {
+    if (!elements.has(id)) elements.set(id, { addEventListener(type, fn) { this[type] = fn; } });
+    return elements.get(id);
+  }
+  const root = getElementById('root');
+  const pathValue = 'C:/fixture/hidden-path';
+  const idValue = 'internal-id-123';
+  const responses = {
+    memory_ui_l3_query: { stats: { primaryRoot: pathValue } },
+    memory_ui_audit: { summary: {}, details: {} },
+    memory_ui_dream_status: { proposals: [
+      { id: 'demo', status: 'pending', kind: 'fix_topic', payload: { name: 'example', content: '提案新正文' } },
+    ] },
+  };
+  const parent = {
+    postMessage({ id, method, params }) {
+      if (id === undefined) return;
+      const result = method === 'ui/initialize' ? {} : { structuredContent: responses[params.name] };
+      queueMicrotask(() => window.message({ source: parent, data: { jsonrpc: '2.0', id, result } }));
+    },
+  };
+  const window = { parent, addEventListener(type, fn) { this[type] = fn; } };
+  const writes = [];
+  let denied = false;
+  const clipboard = {
+    async writeText(value) {
+      writes.push(value);
+      if (denied) throw new Error(value);
+    },
+  };
+  runInNewContext(html.match(/<script>([\s\S]+?)<\/script>/)[1], {
+    window, document: { getElementById }, navigator: { clipboard }, setTimeout() {}, clearTimeout() {},
+  });
+  window.message({ source: parent, data: {
+    jsonrpc: '2.0', method: 'ui/notifications/tool-result',
+    params: { structuredContent: { initialSnapshot: { memories: [] } } },
+  } });
+  const click = async (action, tab) => {
+    const attrs = { 'data-action': action, 'data-tab': tab, 'data-id': idValue };
+    await root.click({ target: { closest: () => ({ getAttribute: key => attrs[key] }) } });
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  getElementById('btn-privacy').click();
+  assert.match(root.className, /\bprivacy-mode\b/);
+  await click('switch-tab', 'audit');
+  const content = getElementById('content-area').innerHTML;
+  assert.match(content, /dream-diff-box after[\s\S]*提案新正文/);
+  const css = html.match(/<style>([\s\S]+?)<\/style>/)[1];
+  assert.match(css, /\.privacy-mode \.dream-diff-box\s*[,{][^}]*filter:\s*blur\(/);
+  assert.match(css, /\.privacy-mode \.dream-diff-box:hover\s*[,{][^}]*filter:\s*none/);
+  await click('switch-tab', 'archive');
+  for (const [action, value] of [['copy-id', idValue], ['l3-copy-path', pathValue]]) {
+    for (const fail of [false, true]) {
+      denied = fail;
+      await click(action);
+      assert.equal(writes.at(-1), value);
+      const toast = getElementById('toast-box').textContent;
+      assert.match(toast, denied ? /失败/ : /已复制/);
+      assert.ok(!toast.includes(value));
+    }
+  }
+});

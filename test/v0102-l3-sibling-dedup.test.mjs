@@ -51,6 +51,7 @@ test('v0.10.2: 云端已有同日非空明文 .jsonl 时跳过重复上传压缩
   assert.equal(res.ok, true);
   assert.deepEqual(res.syncedBooks, ['works']);
   assert.equal(copied.length, 0);
+  assert.match(res.warnings.join('\n'), /同日.*冲突/);
 });
 
 test('v0.10.2: 云端同日明文 .jsonl 为 0 字节或不存在时，仍严格走 canUploadShard 拦截未脱敏分片', t => {
@@ -111,4 +112,40 @@ test('v0.10.2: [3/5] 云端备份因网络不可达超时失败时，同远端 [
   assert.equal(res.l3Cloud.skipped, true);
   assert.match(res.l3Cloud.reason, /熔断跳过/);
   assert.deepEqual(calls, ['about']);
+});
+
+test('同日压缩与明文双向碰撞，等长异文、缺尾和无等价证据的同文都告警，保留两端', t => {
+  const first = '{"text":"A"}\n';
+  const second = '{"text":"B"}\n';
+  for (const [local, remote] of [[first, second], [first + second, first], [first, first]]) {
+    for (const pull of [false, true]) {
+      const { dataDir } = makeTempLedger(t, 'l3-sibling-conflict-');
+      const rel = (pull ? 'dev-b' : 'dev-a') + '/2026-12-01.jsonl';
+      const file = path.join(dataDir, 'works', rel + (pull ? '' : '.gz'));
+      const bytes = pull ? Buffer.from(local) : zlib.gzipSync(local);
+      const other = pull ? zlib.gzipSync(remote) : Buffer.from(remote);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, bytes);
+      const events = [];
+      const calls = [];
+      const res = syncL3ToRclone({
+        dataDir, remote: 'fixture:archive', l3PullBooks: pull ? ['works'] : [],
+        onProgress: event => events.push(event),
+        execRclone: (_bin, args) => {
+          calls.push(args[0]);
+          if (args[0] === 'about') return { status: 0, stdout: '{}' };
+          if (args[0] !== 'lsjson') return { status: 1 };
+          return { status: 0, stdout: JSON.stringify([{ Path: rel + (pull ? '.gz' : ''), Size: other.length }]) };
+        },
+      });
+      assert.ok(calls.every(op => op === 'about' || op === 'lsjson'));
+      assert.equal(res.pulledCount, 0);
+      assert.match(res.warnings.join('\n'), /冲突.*核对/);
+      const verify = events.find(e => e.stage === 'verify-done' && e.book === 'works');
+      assert.deepEqual([verify.conflictCount, verify.upToDateCount], [1, 0]);
+      assert.ok(events.some(e => e.shardStatus === 'conflict'));
+      assert.deepEqual(fs.readFileSync(file), bytes);
+      assert.deepEqual(fs.readdirSync(path.dirname(file)), [path.basename(file)]);
+    }
+  }
 });

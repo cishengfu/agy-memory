@@ -714,7 +714,8 @@ function handleToolCall(name, args = {}) {
     return textResult('写入内容含可识别的凭据，请移除后重试', true);
   }
   const dataDir = getDataDir();
-  ensureStore(dataDir);
+  const isRollback = (name === 'memory_dream' || name === 'memory_ui_dream_action') && args.action === 'rollback';
+  if (!isRollback) ensureStore(dataDir);
 
   if (name === 'memory_remember') {
     const kind = args.kind || 'memory';
@@ -742,6 +743,7 @@ function handleToolCall(name, args = {}) {
         summary: args.summary,
         detail: args.detail,
       });
+      if (!res.ok) return textResult(res.warning, true);
       return textResult(
         `已${res.action === 'updated' ? '原地更新' : '新增'}项目地图 [${res.workspace}]：${args.summary}`
       );
@@ -912,7 +914,7 @@ function handleToolCall(name, args = {}) {
           }),
           ...res.failed.map((f) => `- ⚠️ \`${f.id}\` ${f.error}`),
           '',
-          `如不满意，随时可调用 \`memory_dream(action="rollback", snapshotId="${res.snapshotId}")\` 一键恢复。`,
+          `快照保留且文件未再改动时，可调用 \`memory_dream(action="rollback", snapshotId="${res.snapshotId}")\` 恢复。`,
         ];
         return textResult(lines.join('\n'), res.failed.length > 0 && res.applied.length === 0);
       } catch (err) {
@@ -1310,6 +1312,8 @@ function handleToolCall(name, args = {}) {
 
 // Only a fixed, reviewed message may cross the RPC boundary.
 const PUBLIC_TOOL_ERRORS = new Set([
+  '归档游标读取失败，已保留无痕开关',
+  '无法保存当前归档游标，已保留无痕开关',
   '未找到要替代的旧记忆 ID',
   '前缀命中多条旧记忆，请提供完整 ID',
   'excludeIds 前缀命中多条记忆，请提供完整 ID',
